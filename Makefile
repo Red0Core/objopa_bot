@@ -33,11 +33,11 @@ all: init sync
 
 # === Окружение и зависимости ===
 
-## Создать .venv под Python 3.13, если его ещё нет
+## Создать .venv под Python 3.14, если его ещё нет
 init:
 	@if [ ! -x "$(VENV)/bin/python" ]; then \
 		echo "🐍 Creating project venv ($(VENV))..."; \
-		$(UV) venv "$(VENV)" --python 3.13; \
+		$(UV) venv "$(VENV)" --python 3.14; \
 	else \
 		echo "🐍 Virtual environment already exists: $(VENV)"; \
 	fi
@@ -231,7 +231,7 @@ reset: clean init sync
 
 help:
 	@echo "Dependencies:"
-	@echo "  make init                - создать .venv с Python 3.13"
+	@echo "  make init                - создать .venv с Python 3.14"
 	@echo "  make sync                - установить dev-зависимости"
 	@echo "  make prod                - установить production-зависимости"
 	@echo "  make upgrade-lock        - обновить uv.lock"
