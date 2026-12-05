@@ -26,7 +26,7 @@ def add_to_whitelist(symbol: str, name: str, file_path: Path = COINMARKETCAP_WHI
         try:
             with open(file_path, "r") as file:
                 data = ujson.load(file)
-        except (ujson.JSONDecodeError, FileNotFoundError):
+        except ujson.JSONDecodeError, FileNotFoundError:
             logger.error(f"Ошибка при чтении файла {file_path}. Создаю новый файл.")
             data = {}
 

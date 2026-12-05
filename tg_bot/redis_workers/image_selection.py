@@ -21,7 +21,7 @@ async def poll_image_selection(bot: Bot):
     while True:
         try:
             r = await get_redis()
-        except (ConnectionError, TimeoutError, BusyLoadingError):
+        except ConnectionError, TimeoutError, BusyLoadingError:
             logger.warning("[image_selection] Redis сдох временно")
             await asyncio.sleep(2)
             continue

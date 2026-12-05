@@ -70,7 +70,7 @@ class QueueListener:
         while not self.shutdown_requested:
             try:
                 redis = await get_redis()
-            except (ConnectionError, TimeoutError, BusyLoadingError):
+            except ConnectionError, TimeoutError, BusyLoadingError:
                 logger.warning("Redis временно сдох. жду 2 секунды..")
                 await asyncio.sleep(2)
                 continue

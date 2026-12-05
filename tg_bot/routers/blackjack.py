@@ -22,7 +22,7 @@ async def validate_game_owner_and_msg(callback: CallbackQuery) -> bool:
 
     try:
         user_id = int(callback.data.split(":")[1])
-    except (IndexError, ValueError):
+    except IndexError, ValueError:
         await callback.answer("Некорректный формат данных", show_alert=True)
         return False
 

@@ -297,7 +297,7 @@ def _best_candidate(entries: Any) -> str | None:
             return int(entry.get("width") or entry.get("config_width") or 0) * int(
                 entry.get("height") or entry.get("config_height") or 0
             )
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             return 0
 
     valid.sort(key=pixels, reverse=True)
@@ -398,7 +398,7 @@ def _extract_balanced_json(script: str, after: str) -> Any | None:
             try:
                 payload, _ = json.JSONDecoder().raw_decode(script[pos:])
                 return payload
-            except (ValueError, TypeError):
+            except ValueError, TypeError:
                 return None
     return None
 
@@ -432,7 +432,7 @@ def _post_from_html(source: str, code: str, url: str) -> InstagramPost:
         if kind and kind.group(1).lower() in ("application/json", "application/ld+json"):
             try:
                 candidates.append(json.loads(raw))
-            except (ValueError, TypeError):
+            except ValueError, TypeError:
                 pass
         for marker in (
             "window.__additionalDataLoaded(",
@@ -666,7 +666,7 @@ class InstagramWebDownloader:
             raise InstagramAuthRequiredError("Instagram требует вход в аккаунт.")
         try:
             payload = response.json()
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
             if _is_login_wall(response.text):
                 raise InstagramAuthRequiredError("Instagram вернул страницу входа вместо данных.") from None
             raise InstagramDownloadError("Instagram вернул не-JSON ответ API.") from None
@@ -707,9 +707,9 @@ class InstagramWebDownloader:
                 return "valid"
         except InstagramAuthRequiredError:
             return "invalid"
-        except (InstagramRateLimitedError, InstagramChallengeError):
+        except InstagramRateLimitedError, InstagramChallengeError:
             raise
-        except (InstagramDownloadError, ValueError, TypeError):
+        except InstagramDownloadError, ValueError, TypeError:
             pass
         return "unknown"
 
@@ -786,7 +786,7 @@ class InstagramWebDownloader:
                     if post.complete_metadata or (target.kind == "reel" and any(m.is_video for m in post.media)):
                         return post
                     cover = cover or post
-            except (InstagramRateLimitedError, InstagramChallengeError):
+            except InstagramRateLimitedError, InstagramChallengeError:
                 raise
             except InstagramDownloadError as exc:
                 errors.append(exc)
@@ -802,7 +802,7 @@ class InstagramWebDownloader:
                 post = await self._media_info(session, target)
                 if post.media and (target.kind != "reel" or any(m.is_video for m in post.media)):
                     return post
-            except (InstagramRateLimitedError, InstagramChallengeError):
+            except InstagramRateLimitedError, InstagramChallengeError:
                 raise
             except InstagramDownloadError as exc:
                 errors.append(exc)
@@ -957,7 +957,7 @@ class InstagramWebDownloader:
                         except Exception:
                             logger.warning("Unable to store Instagram global backoff")
                     raise
-                except (InstagramAuthRequiredError, InstagramChallengeError):
+                except InstagramAuthRequiredError, InstagramChallengeError:
                     if slot and authenticated:
                         # Temporarily suspend only on confirmed auth rejection/challenge.
                         from sys import exc_info
