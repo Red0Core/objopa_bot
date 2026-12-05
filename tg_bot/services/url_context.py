@@ -67,7 +67,7 @@ def is_public_url(url: str) -> bool:
         return bool(re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", host)) and all(
             label and not label.startswith("-") and not label.endswith("-") for label in host.split(".")
         )
-    except (ValueError, UnicodeError):
+    except ValueError, UnicodeError:
         return False
 
 

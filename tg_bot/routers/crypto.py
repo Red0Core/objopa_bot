@@ -133,7 +133,7 @@ async def current_p2p_bybit_orders(message: Message):
         if len(args) == 4:
             amount = float(args[2])
             is_fiat = args[3].upper() == "RUB"
-    except (ValueError, IndexError):
+    except ValueError, IndexError:
         await message.reply("Укажите сумму и валюту. Пример: /p2p buy 1000 USDT | /p2p buy 1000 RUB", parse_mode="HTML")
         return
 

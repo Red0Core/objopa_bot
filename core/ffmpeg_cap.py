@@ -88,16 +88,16 @@ def _apply_limits() -> None:
         if inherited_cap != resource.RLIM_INFINITY:
             cap = min(cap, inherited_cap)
         resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
-    except (ImportError, ValueError, OSError):
+    except ImportError, ValueError, OSError:
         pass
     try:
         os.nice(10)
-    except (AttributeError, OSError):
+    except AttributeError, OSError:
         pass
     try:
         # Keep the worker within one of the CPUs available to this service.
         os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
-    except (AttributeError, OSError):
+    except AttributeError, OSError:
         pass
 
 

@@ -53,7 +53,7 @@ async def horoscope_command(message: Message):
         await message.answer(text=text)
         logger.info(f"Отправляем гороскоп в чат {message.chat.id} для {zodiac_sign}")
         return
-    except (IndexError, KeyError):
+    except IndexError, KeyError:
         await message.answer(
             "Пожалуйста, укажите знак зодиака на английском или русском. Например: /horoscope libra или /horoscope весы"
         )

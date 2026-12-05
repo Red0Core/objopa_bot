@@ -25,8 +25,7 @@ TOKEN_KEY = "instagram:native:bearer"
 GLOBAL_COOLDOWN_KEY = "instagram:global:cooldown"
 NATIVE_PRESET = "chrome-155-android"  # Not a verified fingerprint of the native app.
 NATIVE_USER_AGENT = (
-    "Instagram 453.0.0.0.56 Android (36/16; 560dpi; 1240x2772; "
-    "realme; RMX3709; REE2B2L1; qcom; ru_RU; 1095477034)"
+    "Instagram 453.0.0.0.56 Android (36/16; 560dpi; 1240x2772; realme; RMX3709; REE2B2L1; qcom; ru_RU; 1095477034)"
 )
 APP_ID = "567067343352427"
 MAX_API_BYTES = 4_000_000
@@ -69,12 +68,14 @@ def _best_url(versions: Any) -> str | None:
     candidates = [v for v in versions if isinstance(v, dict) and _safe_media_url(v.get("url"))]
     if not candidates:
         return None
+
     def score(item: dict[str, Any]) -> tuple[int, int]:
         try:
             width, height = int(item.get("width") or 0), int(item.get("height") or 0)
             return max(width, 0) * max(height, 0), int(item.get("bandwidth") or 0)
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
             return (0, 0)
+
     return max(candidates, key=score)["url"]
 
 
@@ -186,9 +187,9 @@ class NativeInstagramClient:
                     raise NativeRateLimited("Instagram native rate limit")
                 raise NativeInstagramError("Native API responded with status != ok")
             return data
-        except (NativeInstagramError, NativeRateLimited):
+        except NativeInstagramError, NativeRateLimited:
             raise
-        except (ValueError, TypeError, UnicodeDecodeError):
+        except ValueError, TypeError, UnicodeDecodeError:
             raise NativeInstagramError("Invalid Instagram JSON response") from None
         except Exception as exc:
             # Do not log the exception: transports can include request headers/Authorization.
@@ -203,8 +204,12 @@ class NativeInstagramClient:
     async def story(self, username: str, story_id: str, canonical_url: str) -> InstagramPost:
         if (
             not USER_RE.fullmatch(username)
-            or username.startswith(".") or username.endswith(".") or ".." in username
-            or not story_id.isascii() or not story_id.isdecimal() or len(story_id) > 32
+            or username.startswith(".")
+            or username.endswith(".")
+            or ".." in username
+            or not story_id.isascii()
+            or not story_id.isdecimal()
+            or len(story_id) > 32
         ):
             raise NativeUnsupported("Unsupported Story URL")
         profile = await self._get(f"/api/v1/users/{quote(username, safe='')}/usernameinfo/")
@@ -227,7 +232,9 @@ async def get_native_bearer() -> str | None:
         return None
     if isinstance(token, bytes):
         token = token.decode("utf-8", errors="ignore")
-    return token if isinstance(token, str) and 10 <= len(token) <= 4096 and not any(c.isspace() for c in token) else None
+    return (
+        token if isinstance(token, str) and 10 <= len(token) <= 4096 and not any(c.isspace() for c in token) else None
+    )
 
 
 async def download_instagram_native_media(url: str, token: str) -> str:
@@ -244,8 +251,7 @@ async def download_instagram_native_media(url: str, token: str) -> str:
     # This is an Android Chromium TLS/H2 preset, not a claim to reproduce the
     # native Instagram networking stack's unknown TLS fingerprint.
     session = Session(
-        preset=NATIVE_PRESET, timeout=20, retry=0, allow_redirects=False,
-        prefer_ipv4=True, disable_http3=True
+        preset=NATIVE_PRESET, timeout=20, retry=0, allow_redirects=False, prefer_ipv4=True, disable_http3=True
     )
     try:
         client = NativeInstagramClient(session, token)
@@ -263,6 +269,7 @@ async def download_instagram_native_media(url: str, token: str) -> str:
         except Exception as exc:
             # Preserve CDN 429 as a non-fallback condition.
             from tg_bot.downloaders.instagram_web_parser import InstagramRateLimitedError
+
             if isinstance(exc, InstagramRateLimitedError):
                 raise NativeRateLimited("Instagram CDN HTTP 429") from None
             raise NativeInstagramError("Native media CDN download failed") from None

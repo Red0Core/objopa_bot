@@ -162,7 +162,7 @@ async def download_instagram_media(url: str) -> tuple[str | None, str | None]:
     except instaloader.exceptions.LoginRequiredException:
         return None, "❌ Ошибка: Требуется авторизация в Instagram для этого контента."
 
-    except (instaloader.exceptions.BadResponseException, instaloader.exceptions.ConnectionException):
+    except instaloader.exceptions.BadResponseException, instaloader.exceptions.ConnectionException:
         # При плохом ответе пытаемся обновить User-Agent и пересоздать сессию
         try:
             # Получаем новый User-Agent (будет автоматически взят из Redis)

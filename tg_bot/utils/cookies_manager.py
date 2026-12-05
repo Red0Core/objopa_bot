@@ -206,7 +206,7 @@ class CookiesManager:
                             expiry = int(expires)
                         else:
                             expiry = int(parsedate_to_datetime(str(expires)).timestamp())
-                    except (ValueError, TypeError, OverflowError):
+                    except ValueError, TypeError, OverflowError:
                         logger.warning("Invalid Instagram cookie expiry ignored for {}", cookie.name)
                         continue
                 if not expiry and int(getattr(cookie, "max_age", 0) or 0) > 0:
