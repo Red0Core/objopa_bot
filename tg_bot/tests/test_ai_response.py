@@ -5,6 +5,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.methods import EditMessageText
 
 from tg_bot.services import ai_response
+from tg_bot.utils.telegram_text import TelegramText
 
 
 def bad(reason):
@@ -35,7 +36,7 @@ def messages():
 )
 async def test_raw_markdown_is_edited_as_one_rich_message_without_legacy_conversion(monkeypatch, text):
     message, placeholder = messages()
-    monkeypatch.setattr(ai_response, "get_gpt_formatted_chunks", lambda text: pytest.fail("Rich must stay raw"))
+    monkeypatch.setattr(ai_response, "markdown_chunks", lambda text: pytest.fail("Rich must stay raw"))
     await ai_response.send_ai_response(message, placeholder, text)
     placeholder.edit_text.assert_awaited_once()
     assert placeholder.edit_text.call_args.kwargs["rich_message"].markdown == text
@@ -48,12 +49,12 @@ async def test_raw_markdown_is_edited_as_one_rich_message_without_legacy_convers
 async def test_rich_format_error_uses_legacy_once(monkeypatch):
     message, placeholder = messages()
     placeholder.edit_text.side_effect = [bad("Can't parse rich message"), placeholder]
-    formatter = MagicMock(return_value=["Legacy text"])
-    monkeypatch.setattr(ai_response, "get_gpt_formatted_chunks", formatter)
+    formatter = MagicMock(return_value=[TelegramText("Legacy text")])
+    monkeypatch.setattr(ai_response, "markdown_chunks", formatter)
     await ai_response.send_ai_response(message, placeholder, "**Raw text**")
     formatter.assert_called_once_with("**Raw text**", latex_escape=False)
     assert placeholder.edit_text.await_count == 2
-    assert placeholder.edit_text.call_args.args == ("Legacy text",)
+    assert placeholder.edit_text.call_args.kwargs == {"text": "Legacy text", "entities": None, "parse_mode": None}
     message.answer_rich.assert_not_awaited()
     message.reply.assert_not_awaited()
 
@@ -70,13 +71,15 @@ async def test_uneditable_placeholder_sends_rich_once_then_deletes():
 
 
 @pytest.mark.asyncio
-async def test_unknown_api_method_falls_back(monkeypatch):
-    message, placeholder = messages()
+async def test_unknown_api_method_falls_back():
+    message, _ = messages()
     message.answer_rich.side_effect = bad("method not found")
-    monkeypatch.setattr(ai_response, "get_gpt_formatted_chunks", lambda text, **kwargs: ["Fallback"])
-    await ai_response.send_ai_response(message, None, "Text")
+    await ai_response.send_ai_response(message, None, "**Fallback**")
     message.answer_rich.assert_awaited_once()
-    message.reply.assert_awaited_once_with("Fallback", parse_mode="MarkdownV2")
+    message.reply.assert_awaited_once()
+    options = message.reply.call_args.kwargs
+    assert options["text"] == "Fallback" and options["parse_mode"] is None
+    assert options["entities"][0].type == "bold"
 
 
 @pytest.mark.asyncio
@@ -92,26 +95,25 @@ async def test_network_failure_does_not_retry_or_duplicate():
 
 
 @pytest.mark.asyncio
-async def test_long_answer_falls_back_without_loss(monkeypatch):
+async def test_long_answer_falls_back_without_loss():
     message, placeholder = messages()
-    text = "abc " * 10000
-    chunks = [text[i : i + 2000] for i in range(0, len(text), 2000)]
-    monkeypatch.setattr(ai_response, "get_gpt_formatted_chunks", lambda text, **kwargs: chunks)
-    await ai_response.send_ai_response(message, placeholder, text)
+    text = ("abc " * 10000).rstrip()
+    await ai_response.send_ai_response(message, placeholder, f"**{text}**")
     assert "rich_message" not in placeholder.edit_text.call_args.kwargs
-    sent = [placeholder.edit_text.call_args.args[0], *[call.args[0] for call in placeholder.reply.call_args_list]]
-    assert "".join(sent) == text
+    sent = [placeholder.edit_text.call_args.kwargs, *[call.kwargs for call in placeholder.reply.call_args_list]]
+    assert "".join(part["text"] for part in sent) == text
+    assert all(part["entities"][0].type == "bold" for part in sent)
     message.answer_rich.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_legacy_parse_failure_preserves_original_text_as_plain(monkeypatch):
+async def test_legacy_parse_failure_preserves_original_text_as_plain():
     message, placeholder = messages()
     placeholder.edit_text.side_effect = [bad("rich invalid"), bad("can't parse entities"), placeholder]
-    monkeypatch.setattr(ai_response, "get_gpt_formatted_chunks", lambda text, **kwargs: ["converted"])
     text = "**original**\n```python\nprint('x')\n```"
     await ai_response.send_ai_response(message, placeholder, text)
-    assert placeholder.edit_text.call_args.args[0] == text
+    assert placeholder.edit_text.call_args.kwargs["text"] == text
+    assert placeholder.edit_text.call_args.kwargs["entities"] is None
     assert placeholder.edit_text.call_args.kwargs["parse_mode"] is None
     message.reply.assert_not_awaited()
 
@@ -124,22 +126,24 @@ def test_rich_preflight_falls_back_for_conservative_block_depth_and_column_limit
 @pytest.mark.asyncio
 async def test_later_chunk_failure_does_not_resend_first_chunk(monkeypatch):
     message, placeholder = messages()
-    monkeypatch.setattr(ai_response, "get_gpt_formatted_chunks", lambda text, **kwargs: ["first", "second"])
+    monkeypatch.setattr(
+        ai_response, "markdown_chunks", lambda text, **kwargs: [TelegramText("first"), TelegramText("second")]
+    )
     placeholder.reply.side_effect = [bad("can't parse entities"), placeholder]
     await ai_response.send_ai_response(message, placeholder, "x" * 33000)
-    placeholder.edit_text.assert_awaited_once_with("first", parse_mode="MarkdownV2")
-    assert placeholder.reply.call_args.args == ("second",)
+    placeholder.edit_text.assert_awaited_once_with(text="first", entities=None, parse_mode=None)
+    assert placeholder.reply.call_args.kwargs["text"] == "second"
     assert placeholder.reply.call_args.kwargs["parse_mode"] is None
 
 
 @pytest.mark.asyncio
-async def test_long_unicode_rejected_by_legacy_preserves_original(monkeypatch):
+async def test_long_unicode_rejected_by_legacy_preserves_original():
     message, placeholder = messages()
     original = "😀" * 33000
     placeholder.edit_text.side_effect = [bad("message is too long"), placeholder]
-    monkeypatch.setattr(ai_response, "get_gpt_formatted_chunks", lambda text, **kwargs: [text])
     await ai_response.send_ai_response(message, placeholder, original)
-    sent = [placeholder.edit_text.call_args.args[0], *[call.args[0] for call in placeholder.reply.call_args_list]]
+    sent = [placeholder.edit_text.call_args.kwargs["text"]]
+    sent.extend(call.kwargs["text"] for call in placeholder.reply.call_args_list)
     assert "".join(sent) == original
     assert all(len(chunk.encode("utf-16-le")) // 2 <= 4096 for chunk in sent)
 
@@ -166,7 +170,8 @@ async def test_math_legacy_fallback_keeps_code_and_complex_latex():
     message.answer_rich.side_effect = bad("Can't parse rich message")
     text = r"**Ответ** \(x_2^3\), `\(\frac{1}{2}\)`. Цена $10." + "\n\n" + r"\[\int_0^1 x\,dx\]"
     await ai_response.send_ai_response(message, None, text)
-    sent = message.reply.call_args.args[0]
-    assert r"*Ответ* x₂³, `\\(\\frac{1}{2}\\)`\. Цена $10\." in sent
-    assert r"\\int_0^1 x\\,dx" in sent
-    assert message.reply.call_args.kwargs["parse_mode"] == "MarkdownV2"
+    options = message.reply.call_args.kwargs
+    assert r"Ответ x₂³, \(\frac{1}{2}\). Цена $10." in options["text"]
+    assert r"\int_0^1 x\,dx" in options["text"]
+    assert [entity.type for entity in options["entities"]] == ["bold", "code", "pre"]
+    assert options["parse_mode"] is None

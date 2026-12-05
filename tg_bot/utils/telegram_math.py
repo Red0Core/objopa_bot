@@ -13,7 +13,7 @@ TELEGRAM_MATH_INSTRUCTIONS = (
     r"In table cells use inline math and \mid or \vert for vertical bars. Write prices as ordinary text."
 )
 
-# The parser supplies UTF-8 byte ranges for code, links, images and HTML blocks.
+# telegramify-markdown installs the parser used for UTF-8 source ranges.
 # Bare URLs and inline HTML code are also protected.
 _LITERAL_TEXT = re.compile(
     rb"""(?im)<(?P<tag>code|pre|tg-math|tg-math-block)\b[^>]*>[\s\S]*?</(?P=tag)\s*>"""

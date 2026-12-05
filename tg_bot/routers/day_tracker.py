@@ -11,7 +11,8 @@ from aiogram.types import Message
 
 from core.config import GEMINI_API_KEY, GEMINI_MODEL, STORAGE_DIR
 from tg_bot.services.gpt import GeminiModel
-from tg_bot.utils.text_split import get_gpt_formatted_chunks
+from tg_bot.utils.telegram_math import format_telegram_math
+from tg_bot.utils.telegram_text import markdown_chunks
 
 track_router = Router()
 TRACK_FILE = STORAGE_DIR / "trackers.json"
@@ -144,8 +145,9 @@ async def handle_tracking(message: Message):
         try:
             gpt_response = await get_ai_client().get_response(prompt)
             mention = f'<a href="tg://user?id={user_id}">{html.escape(user_name)}</a>'
-            for i in get_gpt_formatted_chunks(f"{mention}, {gpt_response}"):
-                await message.answer(i, parse_mode="MarkdownV2")
+            formatted = format_telegram_math(gpt_response, rich=False)
+            for chunk in markdown_chunks(f"{mention}, {formatted}", latex_escape=False):
+                await message.answer(**chunk.message_args())
         except Exception as e:
             print(f"[GPT STOP] Ошибка: {e}")
         await message.reply(f"🛑 Трекер <b>{name}</b> остановлен и записан в историю.", parse_mode="HTML")
@@ -225,7 +227,8 @@ async def send_daily_message(bot):
             try:
                 gpt_response = await get_ai_client().get_response(prompt)
                 mention = f'<a href="tg://user?id={user_id}">{html.escape(user_name)}</a>'
-                for i in get_gpt_formatted_chunks(f"{mention}, {gpt_response}"):
-                    await bot.send_message(chat_id, i, parse_mode="MarkdownV2")
+                formatted = format_telegram_math(gpt_response, rich=False)
+                for chunk in markdown_chunks(f"{mention}, {formatted}", latex_escape=False):
+                    await bot.send_message(chat_id, **chunk.message_args())
             except Exception as e:
                 print(f"[DAILY GPT] Ошибка: {e}")

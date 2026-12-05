@@ -7,14 +7,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Tuple
 
-import telegramify_markdown
 from curl_cffi.requests import AsyncSession
 from redis.asyncio import Redis
+from telegramify_markdown import MessageEntity, utf16_len
 
 from core.config import DOWNLOADS_DIR
 from core.logger import logger
 from core.memory import MAX_MEDIA_BYTES, MediaTooLargeError, stream_url_to_file, unlink_quietly
 from core.redis_client import get_redis
+from tg_bot.utils.telegram_text import TelegramText
 
 AUTH_TOKEN = os.getenv("TWITTER_AUTH_TOKEN")
 CSRF_TOKEN = os.getenv("TWITTER_CT0")
@@ -402,7 +403,7 @@ async def ensure_tokens() -> None:
 
 async def download_twitter_media(
     url: str, download_path: Path = DOWNLOADS_DIR
-) -> Tuple[List[Path], List[Path], str | None, str | None]:
+) -> Tuple[List[Path], List[Path], TelegramText | None, str | None]:
     """Download images and videos from a tweet via GraphQL.
 
     Args:
@@ -410,7 +411,7 @@ async def download_twitter_media(
         download_path (Path, optional): The directory to save downloaded media. Defaults to DOWNLOADS_DIR.
 
     Returns:
-        tuple (Tuple[List[Path], List[Path], str | None, str | None]): A tuple containing the paths of downloaded images and videos, and any error messages.
+        Image paths, video paths, an optional caption, and an optional error message.
     """
     download_path.mkdir(exist_ok=True)
     id_match = TWITTER_REGEX.match(url)
@@ -624,8 +625,17 @@ async def download_twitter_media(
         or ""
     )
     full_text = result.get("legacy", {}).get("full_text", "")
-    caption_text = f"{full_text}\n[{screen_name}](https://x.com/{screen_name})" if screen_name else full_text
-    caption = telegramify_markdown.markdownify(caption_text)
+    if screen_name:
+        prefix = full_text + "\n" if full_text else ""
+        author = MessageEntity(
+            type="text_link",
+            offset=utf16_len(prefix),
+            length=utf16_len(screen_name),
+            url=f"https://x.com/{screen_name}",
+        )
+        caption = TelegramText(prefix + screen_name, [author])
+    else:
+        caption = TelegramText(full_text) if full_text else None
 
     media_items = result.get("legacy", {}).get("extended_entities", {}).get("media", [])
     image_files = []

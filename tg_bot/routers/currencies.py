@@ -7,7 +7,6 @@ import httpx
 from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import Message
-from telegramify_markdown import markdownify
 
 from core.config import BACKEND_ROUTE
 from core.logger import logger
@@ -148,7 +147,7 @@ async def convert_currency_handler(message: Message):
     """
     if not message.text:
         await message.reply(
-            markdownify("❌ Использование: /rate <сумма> <из валюты> <в валюту...>\nПример: /rate 5 BYN USD RUB EUR")
+            "❌ Использование: /rate <сумма> <из валюты> <в валюту...>\nПример: /rate 5 BYN USD RUB EUR"
         )
         return
 
@@ -156,12 +155,10 @@ async def convert_currency_handler(message: Message):
 
     if len(parts) < 3:
         await message.reply(
-            markdownify(
-                "❌ Неверный формат!\n"
-                "Использование: /rate <сумма> <из валюты> <в валюту...>\n"
-                "Пример: /rate 5 BYN USD RUB EUR\n"
-                "Если валюту назначения не указать: /rate 5 USD → RUB"
-            )
+            "❌ Неверный формат!\n"
+            "Использование: /rate <сумма> <из валюты> <в валюту...>\n"
+            "Пример: /rate 5 BYN USD RUB EUR\n"
+            "Если валюту назначения не указать: /rate 5 USD → RUB"
         )
         return
 
@@ -170,7 +167,7 @@ async def convert_currency_handler(message: Message):
         from_currency = parts[2].upper()
         to_currencies = [currency.upper() for currency in parts[3:]] or ["RUB"]
     except ValueError:
-        await message.reply(markdownify("❌ Сумма должна быть числом!"))
+        await message.reply("❌ Сумма должна быть числом!")
         return
 
     # Убираем дубликаты, но сохраняем порядок
@@ -189,13 +186,13 @@ async def convert_currency_handler(message: Message):
             rates_dict = {item["char_code"]: item for item in data["rates"]}
 
             if from_currency != "RUB" and from_currency not in rates_dict:
-                await message.reply(markdownify(f"❌ Валюта {from_currency} не найдена в ЦБ РФ"))
+                await message.reply(f"❌ Валюта {from_currency} не найдена в ЦБ РФ")
                 return
 
             not_found = [currency for currency in to_currencies if currency != "RUB" and currency not in rates_dict]
 
             if not_found:
-                await message.reply(markdownify(f"❌ Валюты не найдены в ЦБ РФ: {', '.join(not_found)}"))
+                await message.reply(f"❌ Валюты не найдены в ЦБ РФ: {', '.join(not_found)}")
                 return
 
             if from_currency == "RUB":

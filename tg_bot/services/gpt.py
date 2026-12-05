@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any
 
 from core.config import SERPER_API_KEY
 from core.logger import logger
-from tg_bot.utils.text_split import get_gpt_formatted_chunks, split_message_by_paragraphs, split_text_smart
 
 # AI SDKs and tools are expensive. Import them only when a request creates a model.
 # Router imports and shared exception classes must stay cheap.
@@ -50,10 +49,6 @@ def _load_gemini_runtime() -> None:
     run_gemini_turn = _run_gemini_turn
     WEB_SEARCH = search
     genai = _genai  # Assignment last: marks the runtime fully initialized.
-
-
-# Re-export split helpers for existing imports.
-_ = (get_gpt_formatted_chunks, split_message_by_paragraphs, split_text_smart)
 
 
 # Исключения

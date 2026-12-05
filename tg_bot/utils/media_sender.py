@@ -13,7 +13,7 @@ from aiogram.types import (
 
 from core.logger import logger
 from core.memory import MAX_MEDIA_BYTES, cleanup_paths
-from tg_bot.utils.caption_formatter import caption_formatter
+from tg_bot.utils.telegram_text import CAPTION_LIMIT, MESSAGE_LIMIT, TelegramText, split_text
 
 if TYPE_CHECKING:
     from tg_bot.downloaders.spotify import TrackInfo
@@ -30,21 +30,13 @@ class MediaSender:
     async def send(
         message: Message,
         files: list[Path],
-        caption: str | None = None,
+        caption: str | TelegramText | None = None,
         *,
         spotify_tracks: list["TrackInfo"] | None = None,
         **_: object,
     ) -> bool:
-        if not files:
-            if caption:
-                parts = caption_formatter.format_and_split(caption, first_max=4096, rest_max=4096)
-                for part in parts:
-                    await message.reply(part, parse_mode="MarkdownV2")
-                return True
-            return False
-
+        caption = caption if isinstance(caption, TelegramText) else TelegramText(caption or "")
         try:
-            caption_parts = caption_formatter.format_and_split(caption) if caption else []
             sendable = []
             for path in files:
                 try:
@@ -54,6 +46,12 @@ class MediaSender:
                 except OSError:
                     continue
                 sendable.append(path)
+
+            caption_parts = split_text(caption, first_limit=CAPTION_LIMIT if sendable else MESSAGE_LIMIT)
+            if not files:
+                for part in caption_parts:
+                    await message.reply(**part.message_args())
+                return bool(caption_parts)
 
             audio_metadata = {track.local_path: track for track in spotify_tracks or ()}
             audio_covers = {track.local_cover_path for track in audio_metadata.values()}
@@ -92,7 +90,7 @@ class MediaSender:
 
             start_idx = 1 if caption_used else 0
             for part in caption_parts[start_idx:]:
-                await message.reply(part, parse_mode="MarkdownV2")
+                await message.reply(**part.message_args())
 
             return True
 
@@ -103,35 +101,34 @@ class MediaSender:
             cleanup_paths(files)
 
     @staticmethod
-    async def _send_images(message: Message, images: list[Path], caption: str | None):
+    async def _send_images(message: Message, images: list[Path], caption: TelegramText | None):
         for i in range(0, len(images), 10):
             chunk = images[i : i + 10]
-            media_group = [InputMediaPhoto(media=FSInputFile(img)) for img in chunk]
-
-            chunk_caption = caption if i == 0 and caption else None
-            if chunk_caption and media_group:
-                media_group[0] = InputMediaPhoto(
-                    media=FSInputFile(chunk[0]), caption=chunk_caption, parse_mode="MarkdownV2"
-                )
-
-            await message.reply_media_group(media=cast(list[MediaUnion], media_group))
+            caption_args = caption.caption_args() if i == 0 and caption else {}
+            if len(chunk) == 1:
+                await message.reply_photo(FSInputFile(chunk[0]), **caption_args)
+            else:
+                media_group = [InputMediaPhoto(media=FSInputFile(chunk[0]), **caption_args)]
+                media_group.extend(InputMediaPhoto(media=FSInputFile(img)) for img in chunk[1:])
+                await message.reply_media_group(media=cast(list[MediaUnion], media_group))
 
             if i + 10 < len(images):
                 await asyncio.sleep(5)
 
     @staticmethod
-    async def _send_videos(message: Message, videos: list[Path], caption: str | None):
+    async def _send_videos(message: Message, videos: list[Path], caption: TelegramText | None):
         for idx, video in enumerate(videos):
-            video_caption = caption if idx == len(videos) - 1 and caption else None
+            caption_args = caption.caption_args() if idx == len(videos) - 1 and caption else {}
             await message.reply_video(
                 FSInputFile(video),
-                caption=video_caption,
-                parse_mode="MarkdownV2" if video_caption else None,
                 supports_streaming=True,
+                **caption_args,
             )
 
     @staticmethod
-    async def _send_audio(message: Message, audio: list[Path], caption: str | None, metadata: dict[Path, "TrackInfo"]):
+    async def _send_audio(
+        message: Message, audio: list[Path], caption: TelegramText | None, metadata: dict[Path, "TrackInfo"]
+    ):
         for i in range(0, len(audio), 10):
             chunk = audio[i : i + 10]
             media_group = []
@@ -140,15 +137,14 @@ class MediaSender:
                 track = metadata.get(path)
                 cover_path = track.local_cover_path if track else path.parent / f"{path.parent.name}.jpg"
                 thumbnail = FSInputFile(cover_path) if cover_path and cover_path.is_file() else None
-                track_caption = caption if index == 0 else None
+                caption_args = caption.caption_args() if index == 0 and caption else {}
                 media_group.append(
                     InputMediaAudio(
                         media=FSInputFile(path),
-                        caption=track_caption,
-                        parse_mode="MarkdownV2" if track_caption else None,
                         title=track.title if track else None,
                         performer=track.artist if track else None,
                         thumbnail=thumbnail,
+                        **caption_args,
                     )
                 )
 
@@ -157,7 +153,8 @@ class MediaSender:
                 await message.reply_audio(
                     item.media,
                     caption=item.caption,
-                    parse_mode=item.parse_mode,
+                    caption_entities=item.caption_entities,
+                    parse_mode=None,
                     title=item.title,
                     performer=item.performer,
                     thumbnail=cast(FSInputFile | None, item.thumbnail),
@@ -169,18 +166,16 @@ class MediaSender:
                 await asyncio.sleep(5)
 
     @staticmethod
-    async def _send_documents(message: Message, docs: list[Path], caption: str | None):
+    async def _send_documents(message: Message, docs: list[Path], caption: TelegramText | None):
         for i in range(0, len(docs), 10):
             chunk = docs[i : i + 10]
-            media_group = [InputMediaDocument(media=FSInputFile(d)) for d in chunk]
-
-            chunk_caption = caption if i == 0 and caption else None
-            if chunk_caption and media_group:
-                media_group[0] = InputMediaDocument(
-                    media=FSInputFile(chunk[0]), caption=chunk_caption, parse_mode="MarkdownV2"
-                )
-
-            await message.reply_media_group(media=cast(list[MediaUnion], media_group))
+            caption_args = caption.caption_args() if i == 0 and caption else {}
+            if len(chunk) == 1:
+                await message.reply_document(FSInputFile(chunk[0]), **caption_args)
+            else:
+                media_group = [InputMediaDocument(media=FSInputFile(chunk[0]), **caption_args)]
+                media_group.extend(InputMediaDocument(media=FSInputFile(doc)) for doc in chunk[1:])
+                await message.reply_media_group(media=cast(list[MediaUnion], media_group))
 
             if i + 10 < len(docs):
                 await asyncio.sleep(5)

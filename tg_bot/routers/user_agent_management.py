@@ -6,10 +6,10 @@
 from aiogram import Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import Message
-from telegramify_markdown import markdownify
 
 from core.logger import logger
 from tg_bot.services.instagram_ua_service import instagram_ua_service
+from tg_bot.utils.telegram_text import send_markdown
 
 router = Router()
 
@@ -27,11 +27,10 @@ async def current_user_agent_handler(message: Message):
         current_ua = await instagram_ua_service.get_current_user_agent_from_redis()
 
         if current_ua:
-            await message.reply(markdownify(f"🎯 **User-Agent:** `{current_ua}`"), parse_mode="MarkdownV2")
+            await send_markdown(message.reply, f"🎯 **User-Agent:** `{current_ua}`")
         else:
-            await message.reply(
-                markdownify("❓ **User-Agent статус:** ⚠️ Не установлен. Используйте `/ua_set` для установки."),
-                parse_mode="MarkdownV2",
+            await send_markdown(
+                message.reply, "❓ **User-Agent статус:** ⚠️ Не установлен. Используйте `/ua_set` для установки."
             )
     except Exception as e:
         logger.error(f"Error getting current user agent: {e}")
@@ -48,14 +47,12 @@ async def set_user_agent_handler(message: Message, command: CommandObject):
         return
 
     if not command.args:
-        await message.reply(
-            markdownify(
-                "❌ Нужно указать User-Agent!\n"
-                "Использование: `/ua_set <User-Agent>`\n\n"
-                "Пример:\n"
-                "`/ua_set Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15`"
-            ),
-            parse_mode="MarkdownV2",
+        await send_markdown(
+            message.reply,
+            "❌ Нужно указать User-Agent!\n"
+            "Использование: `/ua_set <User-Agent>`\n\n"
+            "Пример:\n"
+            "`/ua_set Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15`",
         )
         return
 
@@ -121,7 +118,7 @@ async def instagram_session_info_handler(message: Message):
         f"⚠️ **Global rate limit:** {'ДА' if status['rate_limited'] else 'нет'}\n"
         "Статус локальный: не проверяет авторизацию запросом к Instagram."
     )
-    await message.reply(markdownify(details), parse_mode="MarkdownV2")
+    await send_markdown(message.reply, details)
 
 
 @router.message(Command("insta_reset"))
@@ -163,4 +160,4 @@ async def ua_help_handler(message: Message):
 
 💡 **Совет:** Регулярно обновляйте User-Agent для лучшей совместимости с Instagram.
 """
-    await message.reply(markdownify(help_text), parse_mode="MarkdownV2")
+    await send_markdown(message.reply, help_text)
