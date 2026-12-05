@@ -115,6 +115,9 @@ def _with_citations(response: Response) -> str:
         if item.type != "message":
             continue
         for part in item.content:
+            if part.type == "refusal":
+                chunks.append(f"\n\n{part.refusal}\n\n")
+                continue
             if part.type != "output_text":
                 continue
             text = part.text
@@ -334,7 +337,7 @@ class OpenAIResponsesModel(AIModelInterface):
         result = []
         with tempfile.TemporaryDirectory(prefix="objopa-media-") as directory:
             prepared = await prepare_media(path, suffix, video=video, directory=Path(directory))
-            if video:
+            if prepared.frames:
                 info = prepared.info
                 result.append(
                     _input_text(
@@ -352,6 +355,13 @@ class OpenAIResponsesModel(AIModelInterface):
                     )
             if prepared.audio is not None:
                 begin = monotonic()
+                audio_mime = "audio/mpeg"
+                if prepared.audio == path:
+                    audio_mime = (
+                        "audio/webm"
+                        if suffix == ".webm"
+                        else mimetypes.guess_type(filename)[0] or mime or "application/octet-stream"
+                    )
                 try:
                     with prepared.audio.open("rb") as stream:
                         transcript = await client.audio.transcriptions.create(
@@ -359,9 +369,7 @@ class OpenAIResponsesModel(AIModelInterface):
                             file=(
                                 filename if prepared.audio == path and suffix else prepared.audio.name,
                                 stream,
-                                (mimetypes.guess_type(filename)[0] or mime or "application/octet-stream")
-                                if prepared.audio == path
-                                else "audio/mpeg",
+                                audio_mime,
                             ),
                         )
                 except openai.OpenAIError as error:
@@ -379,7 +387,10 @@ class OpenAIResponsesModel(AIModelInterface):
                     _input_text(f"Расшифровка речи ({filename}):\n{transcript.text or 'Речь не распознана.'}")
                 )
         logger.info(
-            "OpenAI media: video={}, frames={}, elapsed_s={:.2f}", video, len(prepared.frames), monotonic() - started
+            "OpenAI media: video={}, frames={}, elapsed_s={:.2f}",
+            bool(prepared.frames),
+            len(prepared.frames),
+            monotonic() - started,
         )
         cache[key] = result
         return result

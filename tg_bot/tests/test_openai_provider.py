@@ -102,6 +102,19 @@ async def test_output_text_fallback_removes_unannotated_native_citation(api):
 
 
 @pytest.mark.asyncio
+async def test_completed_refusal_preserves_the_model_explanation(api):
+    client, _ = api
+    result = client.responses.create.return_value
+    result.output[0].content = [SimpleNamespace(type="refusal", refusal="I can help with a safer alternative.")]
+    result.output_text = ""
+
+    assert (
+        await OpenAIResponsesModel("fake", "gpt-6-luna").get_response("Question")
+        == "I can help with a safer alternative."
+    )
+
+
+@pytest.mark.asyncio
 async def test_web_can_be_disabled(api, monkeypatch):
     client, _ = api
     monkeypatch.setattr(config, "OPENAI_WEB_SEARCH_ENABLED", False)
@@ -176,6 +189,39 @@ async def test_audio_transcript_only_skips_luna(api, tmp_path, monkeypatch, file
     assert params["model"] == config.OPENAI_TRANSCRIPTION_MODEL
     assert "language" not in params
     assert params["file"][0] == filename and not file.file_path.exists()
+
+
+@pytest.mark.parametrize("has_video", [False, True])
+@pytest.mark.asyncio
+async def test_webm_without_mime_uses_its_streams(api, monkeypatch, tmp_path, has_video):
+    client, _ = api
+    path = tmp_path / "telegram-download"
+    path.write_bytes(b"mock webm")
+    file = gpt.GeminiFile(path, filename="recording.webm")
+    assert file.mime_type == "application/octet-stream"
+    info = openai_media.MediaInfo(4, True, 320, 180, 0) if has_video else openai_media.MediaInfo(4, True)
+    probe = AsyncMock(return_value=info)
+    monkeypatch.setattr(openai_media, "probe", probe)
+
+    async def write_media(path, *args, input_args=()):
+        Path(args[-1]).write_bytes(str(input_args).encode("ascii"))
+
+    ffmpeg = AsyncMock(side_effect=write_media)
+    monkeypatch.setattr(openai_media, "_ffmpeg", ffmpeg)
+    model = OpenAIResponsesModel("fake", "gpt-6-luna")
+    model.add_file(file)
+
+    await model.get_response("What happens in this recording?")
+
+    probe.assert_awaited_once_with(path)
+    client.audio.transcriptions.create.assert_awaited_once()
+    audio_name, _, audio_mime = client.audio.transcriptions.create.await_args.kwargs["file"]
+    parts = client.responses.create.await_args.kwargs["input"][0]["content"]
+    assert sum(part["type"] == "input_image" for part in parts) == (2 if has_video else 0)
+    assert ("Видео recording.webm" in parts[1]["text"]) is has_video
+    assert (audio_name, audio_mime) == (("speech.mp3", "audio/mpeg") if has_video else ("recording.webm", "audio/webm"))
+    assert ffmpeg.await_count == (3 if has_video else 0)
+    assert not path.exists()
 
 
 @pytest.mark.parametrize("duration,has_audio,expected_frames", [(2, False, 1), (12, True, 6), (600, True, 24)])
