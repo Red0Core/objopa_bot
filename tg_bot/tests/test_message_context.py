@@ -23,6 +23,20 @@ def message(**kwargs):
             {"rich_message": {"blocks": [{"type": "pre", "language": "python", "text": "print(1)"}]}},
             "```python\nprint(1)\n```",
         ),
+        (
+            {
+                "rich_message": {
+                    "blocks": [
+                        {
+                            "type": "paragraph",
+                            "text": ["Формула ", {"type": "mathematical_expression", "expression": "x^2"}],
+                        },
+                        {"type": "mathematical_expression", "expression": r"\int_0^1 x\,dx"},
+                    ],
+                },
+            },
+            "Формула $x^2$\n\n" + r"$$\int_0^1 x\,dx$$",
+        ),
     ],
 )
 @pytest.mark.asyncio

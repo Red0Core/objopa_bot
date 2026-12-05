@@ -89,12 +89,12 @@ def split_message_by_paragraphs(text: str, max_length: int = 4096) -> list[str]:
     return [chunk for chunk in chunks if chunk]
 
 
-def get_gpt_formatted_chunks(text: str, max_length: int = 4096) -> list[str]:
+def get_gpt_formatted_chunks(text: str, max_length: int = 4096, *, latex_escape: bool = True) -> list[str]:
     if not text:
         return []
 
     try:
-        formatted_text = markdownify(text)
+        formatted_text = markdownify(text, latex_escape=latex_escape)
     except Exception as e:
         logger.warning(f"Ошибка форматирования markdown: {e}")
         formatted_text = text

@@ -19,6 +19,7 @@ from tg_bot.services.web_search import (
     WebSearchService,
     normalize_query,
 )
+from tg_bot.utils.telegram_math import TELEGRAM_MATH_INSTRUCTIONS
 
 MAX_TOOL_CALLS = 3
 SEARCH_DESCRIPTION = """Search the public web for current, recent, changing or externally verifiable information.
@@ -115,6 +116,7 @@ Markdown tables, bold, lists, useful blockquotes, and fenced code blocks with la
 Use dividers only between meaningful sections. Articles should have polished, readable sections.
 Keep short conversational replies minimally formatted; do not add unnecessary headings.
 Do not wrap the entire answer in a code block, output HTML documents, or escape Markdown for Telegram MarkdownV2.
+{TELEGRAM_MATH_INSTRUCTIONS}
 Answer directly in concise, natural text. Synthesize evidence; do not dump search results or expose
 internal tool-calling details unless asked. Do not list sources, insert URLs or citation numbers
 unless explicitly requested. When tools are disabled, finish from available evidence without further

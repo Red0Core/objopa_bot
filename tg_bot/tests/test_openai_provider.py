@@ -452,6 +452,8 @@ async def test_ask_and_chat_send_instructions_and_preserve_rich_markdown(api, mo
     markdown = (
         "## Findings\n\n**Main result.**\n\n| Model | Score |\n|---|---|\n"
         f"| Luna | **92** {marker} |\n\n"
+        r"Formula: \(\frac{1}{2}\)."
+        "\n\n"
         "1. Main point\n   - Detail\n\n[Report](https://example.com/report)"
     )
     output = client.responses.create.return_value.output[0].content[0]
@@ -475,6 +477,7 @@ async def test_ask_and_chat_send_instructions_and_preserve_rich_markdown(api, mo
     expected_markdown = markdown.replace(
         "**Main result.**", "**Main result.** [1](https://example.com/methodology)"
     ).replace(f"**92** {marker} |", "**92** [2](https://example.com/score) |")
+    expected_markdown = expected_markdown.replace(r"\(\frac{1}{2}\)", r"$\frac{1}{2}$")
     source = {"message_id": 6, "date": 0, "chat": {"id": 1, "type": "private"}, **reply}
 
     await gpt_router.handle_ask_gpt(telegram_message(text="/ask new question", reply_to_message=source))
@@ -484,6 +487,7 @@ async def test_ask_and_chat_send_instructions_and_preserve_rich_markdown(api, mo
     ask, first, follow_up = [call.kwargs for call in client.responses.create.await_args_list]
     for request in (ask, first, follow_up):
         assert "Use standard Markdown for mobile reading" in request["instructions"]
+        assert "$...$ inline and $$...$$" in request["instructions"]
         assert "Video contains sampled frames" in request["instructions"]
         assert "Use web_search for current facts and to inspect requested public pages" in request["instructions"]
         assert request["text"] == {"verbosity": "medium"}

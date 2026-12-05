@@ -252,6 +252,8 @@ def test_context_has_dynamic_date_identity_and_no_google_grounding():
     assert "Model: configured-model" in config.system_instruction
     assert "Custom instruction" in config.system_instruction
     assert "knowledge cutoff" in config.system_instruction
+    assert "$...$ inline and $$...$$" in config.system_instruction
+    assert "Write simple arithmetic as ordinary text" in config.system_instruction
     assert config.response_modalities == ["TEXT"]
     assert config.tools and isinstance(config.tools[0], types.Tool)
     assert config.tools[0].google_search is None
@@ -264,6 +266,7 @@ def test_context_has_dynamic_date_identity_and_no_google_grounding():
 async def test_existing_file_api_upload_active_wait_and_tool_call(monkeypatch, tmp_path, kind, mime, use_search):
     from tg_bot.services import gpt
 
+    gpt._load_gemini_runtime()
     path = tmp_path / "attachment"
     path.write_bytes(b"mock file data")
     pending = types.File(
