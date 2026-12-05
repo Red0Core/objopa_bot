@@ -93,9 +93,9 @@ def test_worker_registry_is_lazy_and_preserves_all_pipeline_names():
 
 
 def test_web_downloader_untouched_and_scheduler_html_deferred():
-    names = module_import_names("tg_bot/tasks/sheduled.py")
+    names = module_import_names("tg_bot/tasks/stream_promotion.py")
     assert "httpcloak" not in names and "lxml" not in names
-    f = function(tree("tg_bot/tasks/sheduled.py"), "get_stream_promotion_prices")
+    f = function(tree("tg_bot/tasks/stream_promotion.py"), "get_stream_promotion_prices")
     body_imports = [n for n in ast.walk(f) if isinstance(n, (ast.Import, ast.ImportFrom))]
     assert any(isinstance(n, ast.Import) and n.names[0].name == "httpcloak" for n in body_imports)
     assert any(isinstance(n, ast.ImportFrom) and n.module == "lxml" for n in body_imports)
