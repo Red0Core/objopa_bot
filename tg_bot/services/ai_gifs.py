@@ -69,7 +69,19 @@ CONTEXT_GIF_PROMPT = (
 )
 
 
-def read_gif_response(response: str) -> tuple[str, str | None]:
+ASK_GIF_PROMPT = (
+    CONTEXT_GIF_PROMPT
+    + """
+
+В /ask сам решай, может ли одна гифка полностью ответить на запрос. Для реакции на сообщение,
+фото или видео и короткого мнения можешь вернуть ровно одну строку GIF: <ключ>, если мем однозначно
+передаёт ответ и текст ничего существенного не добавит. Пользователю не нужно специально просить GIF.
+Если нужен факт, объяснение, совет или подробный разбор, пиши ответ текстом.
+"""
+)
+
+
+def read_gif_response(response: str, *, allow_gif_only: bool = False) -> tuple[str, str | None]:
     """Read the optional first-line marker and validate its key against the catalog."""
     response = response.strip()
     header, _, body = response.partition("\n")
@@ -77,13 +89,15 @@ def read_gif_response(response: str) -> tuple[str, str | None]:
         return response, None
     key = header.removeprefix("GIF:").strip()
     body = body.strip()
-    return body, key if body and key in CONTEXT_GIFS else None
+    return body, key if key in CONTEXT_GIFS and (body or allow_gif_only) else None
 
 
-async def send_context_gif(message: Message, key: str | None) -> None:
+async def send_context_gif(message: Message, key: str | None) -> bool:
     if key is None:
-        return
+        return False
     try:
         await message.reply_animation(CONTEXT_GIFS[key][0], has_spoiler=key == "warmup")
     except TelegramAPIError as error:
         logger.warning("Context GIF {} could not be sent: {}", key, type(error).__name__)
+        return False
+    return True

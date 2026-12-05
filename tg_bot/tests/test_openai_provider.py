@@ -324,6 +324,38 @@ async def test_concurrent_turns_are_serialized(api):
 
 
 @pytest.mark.asyncio
+async def test_chat_album_sends_all_images_in_one_turn_and_rejects_an_oversized_batch_atomically(api, tmp_path):
+    client, _ = api
+    session = OpenAIResponsesChat("fake", "gpt-6-luna")
+    images = [attachment(tmp_path, f"{index}.png", "image/png") for index in range(2)]
+
+    await session.send_message("Compare these", attachments=images)
+
+    client.responses.create.assert_awaited_once()
+    content = client.responses.create.await_args.kwargs["input"][-1]["content"]
+    assert [part["type"] for part in content] == [
+        "input_text",
+        "input_text",
+        "input_image",
+        "input_text",
+        "input_image",
+    ]
+    assert [content[1]["text"], content[3]["text"]] == ["Изображение: 0.png", "Изображение: 1.png"]
+    assert all(not file.file_path.exists() for file in images)
+
+    queued = attachment(tmp_path, "queued.png", "image/png")
+    session.add_file(queued)
+    batch = [attachment(tmp_path, f"extra-{index}.png", "image/png") for index in range(4)]
+    with pytest.raises(gpt.AIModelError, match="до 4 файлов"):
+        await session.send_message("Too many", attachments=batch)
+
+    assert session.files_to_upload == [queued] and queued.file_path.exists()
+    assert all(not file.file_path.exists() for file in batch)
+    client.responses.create.assert_awaited_once()
+    session.close()
+
+
+@pytest.mark.asyncio
 async def test_duplicates_in_one_turn_transcribe_once(api, tmp_path, monkeypatch):
     client, _ = api
     monkeypatch.setattr(openai_media, "probe", AsyncMock(return_value=openai_media.MediaInfo(5, True)))
