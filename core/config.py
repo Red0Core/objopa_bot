@@ -48,9 +48,39 @@ GIFS_ID = {
     "не жили богато": "CgACAgIAAxkBAAMHZ14AAZGCJ9GnF7dvbGyiAcqAcNL6AALoQQACRF4ISnGgBsDr4eyeNgQ",
 }
 
-OPENROUTER_API_KEY = get_required_env("OPENROUTER_API_KEY")
-CHATGPT_API_KEY = get_required_env("CHATGPT_API_KEY")
-GEMINI_API_KEY = get_required_env("GEMINI_API_KEY")
+
+def bounded_env_int(name: str, default: int, minimum: int, maximum: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except ValueError:
+        raise ValueError(f"{name} must be an integer.") from None
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{name} must be between {minimum} and {maximum}.")
+    return value
+
+
+AI_PROVIDER = os.getenv("AI_PROVIDER", "gemini").strip().lower()
+if AI_PROVIDER not in {"openai", "gemini"}:
+    raise ValueError("AI_PROVIDER must be openai or gemini.")
+
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
+CHATGPT_API_KEY = os.getenv("CHATGPT_API_KEY", "")
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip() or CHATGPT_API_KEY.strip()
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-6-luna")
+OPENAI_REASONING_EFFORT = os.getenv("OPENAI_REASONING_EFFORT", "medium")
+OPENAI_VERBOSITY = os.getenv("OPENAI_VERBOSITY", "high").strip().lower()
+if OPENAI_VERBOSITY not in {"low", "medium", "high"}:
+    raise ValueError("OPENAI_VERBOSITY must be low, medium, or high.")
+OPENAI_WEB_SEARCH_ENABLED = os.getenv("OPENAI_WEB_SEARCH_ENABLED", "true").strip().lower() in {"true", "1", "yes", "on"}
+OPENAI_TRANSCRIPTION_MODEL = os.getenv("OPENAI_TRANSCRIPTION_MODEL", "gpt-transcribe")
+OPENAI_MAX_OUTPUT_TOKENS = bounded_env_int("OPENAI_MAX_OUTPUT_TOKENS", 16384, 16, 32768)
+OPENAI_MAX_TOOL_CALLS = bounded_env_int("OPENAI_MAX_TOOL_CALLS", 6, 1, 20)
+OPENAI_VIDEO_MAX_FRAMES = bounded_env_int("OPENAI_VIDEO_MAX_FRAMES", 24, 1, 48)
+OPENAI_VIDEO_FRAME_INTERVAL = bounded_env_int("OPENAI_VIDEO_FRAME_INTERVAL", 2, 1, 60)
+OPENAI_VIDEO_FRAME_MAX_WIDTH = bounded_env_int("OPENAI_VIDEO_FRAME_MAX_WIDTH", 1280, 64, 1920)
+OPENAI_VIDEO_MAX_DURATION = bounded_env_int("OPENAI_VIDEO_MAX_DURATION", 600, 1, 1800)
+OPENAI_AUDIO_MAX_DURATION = bounded_env_int("OPENAI_AUDIO_MAX_DURATION", 1800, 1, 1800)
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 GEMINI_URL_CONTEXT_ENABLED = os.getenv("GEMINI_URL_CONTEXT_ENABLED", "true").strip().lower() in {
     "true",

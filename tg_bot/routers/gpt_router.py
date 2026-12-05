@@ -1,14 +1,15 @@
+import io
+import mimetypes
 import tempfile
 from pathlib import Path
-from typing import cast
 
 import aiofiles
 import ujson
 from aiogram import F, Router
 from aiogram.filters import Command
-from aiogram.types import Message
+from aiogram.types import Audio, Document, Message, PhotoSize, Video, VideoNote, Voice
 
-from core.config import GEMINI_API_KEY, GEMINI_MODEL, STORAGE_DIR
+from core.config import AI_PROVIDER, STORAGE_DIR
 from core.logger import logger
 from tg_bot.services.ai_response import send_ai_response
 from tg_bot.services.gpt import (
@@ -16,14 +17,16 @@ from tg_bot.services.gpt import (
     APIKeyError,
     GeminiChatModel,
     GeminiFile,
-    GeminiModel,
     ModelOverloadedError,
     QuotaExceededError,
     RateLimitError,
     UnexpectedResponseError,
+    create_ai_chat,
+    create_ai_model,
 )
 from tg_bot.services.gptchat_manager import ChatSessionManager
 from tg_bot.services.message_context import extract_message_text, extract_reply_context
+from tg_bot.services.openai_media import MAX_TELEGRAM_FILE_BYTES
 from tg_bot.services.pastebin import upload_to_pastebin
 
 router = Router()
@@ -78,144 +81,143 @@ SUPPORTED_MIMES = {
 }
 
 
-# --- Хендлер для команды /ask ---
+class _LimitedDownload(io.BufferedWriter):
+    def write(self, data, /):
+        if self.tell() + len(memoryview(data)) > MAX_TELEGRAM_FILE_BYTES:
+            raise AIModelError("Для бота доступны вложения размером до 20 МБ.")
+        return super().write(data)
+
+
+async def _download_attachment(message: Message, source: Message) -> GeminiFile | None:
+    media: Document | PhotoSize | Audio | Voice | Video | VideoNote
+    if source.document:
+        media, kind, extension = source.document, "document", ""
+    elif source.photo:
+        media, kind, extension = source.photo[-1], "photo", ".jpg"
+    elif source.audio:
+        media, kind, extension = source.audio, "audio", ".mp3"
+    elif source.voice and AI_PROVIDER == "openai":
+        media, kind, extension = source.voice, "audio", ".ogg"
+    elif source.video:
+        media, kind, extension = source.video, "video", ".mp4"
+    elif source.video_note and AI_PROVIDER == "openai":
+        media, kind, extension = source.video_note, "video", ".mp4"
+    else:
+        return None
+
+    mime = getattr(media, "mime_type", None)
+    if kind == "photo":
+        mime = "image/jpeg"
+    elif source.voice and media is source.voice:
+        mime = mime or "audio/ogg"
+    elif source.video_note and media is source.video_note:
+        mime = "video/mp4"
+    extension = (mimetypes.guess_extension(mime) if mime else None) or extension
+    filename = getattr(media, "file_name", None) or f"{kind}{extension}"
+    if AI_PROVIDER == "openai":
+        from tg_bot.services.openai_provider import supports_attachment
+
+        if not supports_attachment(filename, mime):
+            raise AIModelError("Формат вложения не поддерживается OpenAI.")
+    elif mime not in SUPPORTED_MIMES[kind]:
+        raise AIModelError("Формат вложения не поддерживается Gemini.")
+
+    if media.file_size is not None and media.file_size > MAX_TELEGRAM_FILE_BYTES:
+        raise AIModelError("Для бота доступны вложения размером до 20 МБ.")
+    bot = message.bot
+    if bot is None:
+        raise AIModelError("Не удалось получить вложение Telegram.")
+    with tempfile.NamedTemporaryFile(delete=False, dir=STORAGE_DIR) as temporary:
+        path = Path(temporary.name)
+    try:
+        with _LimitedDownload(path.open("wb", buffering=0)) as destination:
+            await bot.download(media, destination=destination)
+        return GeminiFile(path, mime, filename, media.file_unique_id)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+def _with_reply_context(question: str, reply: str) -> str:
+    if not reply:
+        return question
+    return f"Контекст из предыдущего сообщения:\n---\n{reply}\n---\n\n{question}"
+
+
+async def _report_error(message: Message, error: Exception, placeholder: Message | None = None) -> None:
+    if isinstance(error, APIKeyError):
+        text = "Ошибка: отсутствует или неверен API-ключ выбранного провайдера."
+    elif isinstance(error, QuotaExceededError):
+        text = f"Провайдер {AI_PROVIDER} недоступен: исчерпана квота или баланс."
+    elif isinstance(error, RateLimitError):
+        text = "Превышен лимит запросов. Попробуйте позже."
+    elif isinstance(error, ModelOverloadedError):
+        text = "Модель временно перегружена. Попробуйте позже."
+    elif isinstance(error, UnexpectedResponseError):
+        text = "Не удалось получить корректный ответ от модели."
+    elif isinstance(error, AIModelError):
+        text = str(error) if AI_PROVIDER == "openai" else "Не удалось обработать запрос Gemini."
+    else:
+        logger.warning("AI handler error: provider={}, type={}", AI_PROVIDER, type(error).__name__)
+        text = "Не удалось обработать запрос."
+    if placeholder is not None:
+        await placeholder.edit_text(text)
+    else:
+        await message.answer(text)
+
+
 @router.message(Command("ask"))
 async def handle_ask_gpt(message: Message):
-    # Список для хранения объектов GeminiFile, которые будут скачаны и добавлены в модель.
-    # Файлы будут удалены локально методом get_response после попытки загрузки в Gemini File API.
-    gemini_files_to_add: list[GeminiFile] = []
-    ask_command_text: str = ""
-    AI_CLIENT = GeminiModel(api_key=GEMINI_API_KEY, model=GEMINI_MODEL)
-
+    attachment = None
+    placeholder = None
     try:
-        # 1. Извлекаем текстовый промпт из аргумента команды /ask
-        if message.text and len(message.text.split(maxsplit=1)) > 1:
-            ask_command_text = message.text.split(maxsplit=1)[1].strip()
-
-        # 2. Определяем, откуда брать файл: из ответа на сообщение или из самого сообщения
-        source_message = message.reply_to_message if message.reply_to_message else message
-
-        # 2.1. Если есть ответ на сообщение, добавляем его текст в контекст
-        replied_text = await extract_reply_context(message)
-
-        # Формируем итоговый промпт
-        final_prompt_text = ""
-        if replied_text:
-            final_prompt_text += f"Контекст из предыдущего сообщения:\n---\n{replied_text}\n---\n\n"
-        final_prompt_text += ask_command_text
-
-        file_obj_to_download = None
-        current_file_mime_type: str | None = None
-
-        # 3. Проверяем наличие и тип прикрепленного файла в source_message
-        if source_message.document:
-            file_obj_to_download = source_message.document
-            current_file_mime_type = file_obj_to_download.mime_type
-            if current_file_mime_type not in SUPPORTED_MIMES["document"]:
-                await message.answer(
-                    f"Извините, для /ask я поддерживаю только текстовые (.txt) и PDF (.pdf) файлы. Тип файла: {current_file_mime_type}."
-                )
-                return
-        elif source_message.photo:
-            file_obj_to_download = source_message.photo[-1]  # Берем самую большую версию фото
-            current_file_mime_type = "image/jpeg"  # Примерный MIME-тип для фото
-        elif source_message.audio:
-            file_obj_to_download = source_message.audio
-            current_file_mime_type = file_obj_to_download.mime_type
-            if current_file_mime_type not in SUPPORTED_MIMES["audio"]:
-                await message.answer(
-                    f"Извините, для /ask я поддерживаю только определенные аудиоформаты. Тип файла: {current_file_mime_type}."
-                )
-                return
-        elif source_message.video:
-            file_obj_to_download = source_message.video
-            current_file_mime_type = file_obj_to_download.mime_type
-            if current_file_mime_type not in SUPPORTED_MIMES["video"]:
-                await message.answer(
-                    f"Извините, для /ask я поддерживаю только определенные видеоформаты. Тип файла: {current_file_mime_type}."
-                )
-                return
-
-        # 4. Если файл найден, скачиваем его и подготавливаем для Gemini
-        if file_obj_to_download:
-            # Создаем временный файл для сохранения документа
-            with tempfile.NamedTemporaryFile(delete=False, dir=STORAGE_DIR) as temp_file:
-                temp_file_path = Path(temp_file.name)
-
-            await message.bot.download(file_obj_to_download, destination=temp_file_path)
-            gemini_files_to_add.append(GeminiFile(file_path=temp_file_path, mime_type=current_file_mime_type))
-            logger.info(f"Downloaded file for /ask: {temp_file_path} (MIME: {current_file_mime_type})")
-
-            # Если явный текстовый промпт не был задан, формируем его по умолчанию
-            if not ask_command_text:
-                default_prompt = ""
-                if source_message.photo:
-                    default_prompt = "Проанализируй это изображение."
-                elif source_message.audio:
-                    default_prompt = "Проанализируй этот аудиофайл."
-                elif source_message.video:
-                    default_prompt = "Проанализируй это видео."
-                elif source_message.document:
-                    default_prompt = "Проанализируй этот документ."
-                else:  # Fallback
-                    default_prompt = "Проанализируй прикрепленный файл."
-                final_prompt_text += default_prompt
-
-        # 5. Финальная проверка: есть ли что-либо для отправки в модель?
-        if not final_prompt_text.strip() and not gemini_files_to_add:
-            await message.answer(
-                "Использование: /ask <ваш вопрос> или ответьте на документ/фото/аудио/видео с /ask <ваш вопрос>"
-            )
+        parts = (message.text or message.caption or "").split(maxsplit=1)
+        question = parts[1] if len(parts) > 1 else ""
+        reply = await extract_reply_context(message)
+        source = message.reply_to_message or message
+        attachment = await _download_attachment(message, source)
+        if attachment is None and source is not message:
+            attachment = await _download_attachment(message, message)
+        if attachment is not None and not question:
+            question = "Проанализируй прикреплённый файл."
+        prompt = _with_reply_context(question, reply)
+        if not prompt.strip():
+            await message.answer("Использование: /ask <вопрос> или /ask в ответ на сообщение с вложением.")
             return
 
-        # 6. Добавляем все собранные файлы в AI_CLIENT (GeminiModel instance)
-        for g_file in gemini_files_to_add:
-            AI_CLIENT.add_file(g_file)
-
-        # 7. Получаем ответ от AI_CLIENT
-        edit_message = await message.answer("Анализирую... Пожалуйста, подождите.")
-        response_text = await AI_CLIENT.get_response(final_prompt_text.strip())
-
-        # 8. Отправляем ответ пользователю
-        await send_ai_response(message, edit_message, response_text)
-
-    except APIKeyError:
-        await message.answer("Ошибка: Неверный API-ключ. Обратитесь к администратору.")
-    except RateLimitError:
-        await message.answer("Ошибка: Превышен лимит запросов. Попробуйте позже.")
-    except QuotaExceededError:
-        await message.answer("Ошибка: Превышена квота использования API.")
-    except UnexpectedResponseError:
-        await message.answer("Ошибка: Непредвиденный ответ от модели. Попробуйте позже.")
-    except AIModelError as e:
-        await message.answer(f"Ошибка: {str(e)}")
-    except Exception as e:
-        logger.exception("Произошла непредвиденная ошибка в handle_ask_gpt:")
-        await message.answer(f"Произошла непредвиденная ошибка: {e}")
-    # ! Блок `finally` для удаления файлов здесь не нужен, так как удаление происходит в GeminiModel.get_response !
+        model = create_ai_model()
+        if attachment is not None:
+            model.add_file(attachment)
+        placeholder = await message.answer("Анализирую... Пожалуйста, подождите.")
+        answer = await model.get_response(prompt.strip())
+        await send_ai_response(message, placeholder, answer)
+    except Exception as error:
+        await _report_error(message, error, placeholder)
+    finally:
+        if attachment is not None:
+            attachment.file_path.unlink(missing_ok=True)
 
 
-# --- Хендлер для команды /chat ---
 @router.message(Command("chat"))
 async def start_session(message: Message):
     chat_id = message.chat.id
-    chat_manager = ChatSessionManager()
-
-    if not await chat_manager.get_chat(chat_id):
-        chat_model = GeminiChatModel(api_key=GEMINI_API_KEY, model=GEMINI_MODEL)
-        text_input = message.text.split(maxsplit=1) if message.text else ""
-        system_prompt = text_input[1] if len(text_input) > 1 else ""
-
-        chat_model.new_chat(system_prompt)
-        await chat_manager.create_chat(chat_id, chat_model)
-
-        await message.answer(
-            "Чат создан! Можете начать общение.\n"
-            "Сессия автоматически удаляется после 20 минут бездействия (макс. 8 сессий).\n"
-            "Вы можете добавить системный промпт после '/chat'"
-        )
-    else:
+    manager = ChatSessionManager()
+    if await manager.get_chat(chat_id):
         await message.answer("Вы уже в чате. Продолжайте диалог.")
+        return
+    try:
+        model = create_ai_chat()
+        parts = (message.text or "").split(maxsplit=1)
+        model.new_chat(parts[1] if len(parts) > 1 else "")
+        await manager.create_chat(chat_id, model)
+    except Exception as error:
+        await _report_error(message, error)
+        return
+    await message.answer(
+        "Чат создан! Можете начать общение.\n"
+        "Сессия автоматически удаляется после 20 минут бездействия (макс. 8 сессий).\n"
+        "Вы можете добавить системный промпт после '/chat'"
+    )
 
 
 # --- Хендлер для команды /stopchat ---
@@ -253,153 +255,64 @@ async def add_user_to_whitelist(message: Message):
     | F.audio
     | F.video
     | F.rich_message
+    | F.voice
+    | F.video_note
 )
 async def handle_gpt_chat(message: Message):
-    chat_id = message.chat.id
-    from_user = message.from_user
+    text = extract_message_text(message)
+    if text.startswith("/"):
+        return
+    manager = ChatSessionManager()
+    session = await manager.get_chat(message.chat.id)
+    if session is None:
+        return
+    if AI_PROVIDER == "openai":
+        from tg_bot.services.openai_provider import OpenAIResponsesChat
 
-    # Ignore commands in text or caption
-    if (message.text and message.text.startswith("/")) or (message.caption and message.caption.startswith("/")):
+        if not isinstance(session, OpenAIResponsesChat):
+            return
+    elif not isinstance(session, GeminiChatModel):
         return
 
-    text_content: str | None = extract_message_text(message)
-
-    chat_manager = ChatSessionManager()
-    chat_session = await chat_manager.get_chat(chat_id)
-    chat_session = cast(GeminiChatModel, chat_session)
-
-    if not chat_session:
-        # /ask is standalone; ordinary messages outside an explicit /chat session stay quiet.
-        return
-
-    # Список для хранения объектов GeminiFile, скачанных из ТЕКУЩЕГО сообщения Telegram.
-    # Эти файлы будут добавлены в files_to_upload модели, а затем удалены самой моделью.
-    current_message_gemini_files: list[GeminiFile] = []
-
+    attachment = None
+    placeholder = None
+    queued = False
     try:
-        file_obj_to_download = None
-        current_file_mime_type: str | None = None
-
-        # Определяем и обрабатываем прикрепленные файлы из текущего сообщения
-        if message.document:
-            file_obj_to_download = message.document
-            current_file_mime_type = file_obj_to_download.mime_type
-            if current_file_mime_type not in SUPPORTED_MIMES["document"]:
-                await message.answer(
-                    f"Извините, я поддерживаю только текстовые (.txt) и PDF (.pdf) файлы для чата. Тип файла: {current_file_mime_type}."
-                )
-                return
-        elif message.photo:
-            file_obj_to_download = message.photo[-1]
-            current_file_mime_type = "image/jpeg"
-        elif message.audio:
-            file_obj_to_download = message.audio
-            current_file_mime_type = file_obj_to_download.mime_type
-            if current_file_mime_type not in SUPPORTED_MIMES["audio"]:
-                await message.answer(
-                    f"Извините, я поддерживаю только определенные аудиоформаты для чата. Тип файла: {current_file_mime_type}."
-                )
-                return
-        elif message.video:
-            file_obj_to_download = message.video
-            current_file_mime_type = file_obj_to_download.mime_type
-            if current_file_mime_type not in SUPPORTED_MIMES["video"]:
-                await message.answer(
-                    f"Извините, я поддерживаю только определенные видеоформаты для чата. Тип файла: {current_file_mime_type}."
-                )
-                return
-
-        # Если файл обнаружен, скачиваем его
-        if file_obj_to_download:
-            with tempfile.NamedTemporaryFile(delete=False, dir=STORAGE_DIR) as temp_file:
-                temp_file_path = Path(temp_file.name)
-
-            await message.bot.download(file_obj_to_download, destination=temp_file_path)
-            current_message_gemini_files.append(GeminiFile(file_path=temp_file_path, mime_type=current_file_mime_type))
-            logger.info(f"Downloaded file for chat: {temp_file_path} (MIME: {current_file_mime_type})")
-
-        # Если нет ни текста, ни прикрепленных файлов в текущем сообщении, пропускаем
-        if not text_content and not current_message_gemini_files:
-            logger.debug(f"No text or files to process for chat_id {chat_id}. Skipping send.")
+        attachment = await _download_attachment(message, message)
+        if (
+            AI_PROVIDER == "openai"
+            and attachment is None
+            and text
+            and message.reply_to_message
+            and not session.files_to_upload
+        ):
+            # An explicitly quoted attachment can be analysed without posting it again.
+            attachment = await _download_attachment(message, message.reply_to_message)
+        if not text:
+            if attachment is not None:
+                session.add_file(attachment)
+                queued = True
+                await message.reply("Файл получен. Отправьте вопрос для обработки.")
             return
 
-        # Добавляем файлы из текущего сообщения в сессию чата.
-        # Они будут "ждать" отправки в Gemini, пока не придет текстовое сообщение.
-        for g_file in current_message_gemini_files:
-            chat_session.add_file(g_file)
-
-        # --- Ключевая логика для медиагрупп: отправляем сообщение в Gemini ТОЛЬКО при наличии текста/подписи ---
-        if text_content:
-            ids = whitelist.get(chat_id, {})
-            user_name = ids.get(
-                from_user.id,
-                f"{from_user.first_name} {from_user.last_name or ''}",
-            )
-
-            logger.info(f"GPT запрос от {user_name} в чате {chat_id} ({from_user.username})")
-
-            # 1. Извлекаем текст из сообщения, на которое отвечают
-            replied_text = await extract_reply_context(message)
-
-            # 2. Формируем итоговый промпт с учетом контекста из ответа
-            prompt_text_for_model = ""
-            if replied_text:
-                prompt_text_for_model += f"Контекст из предыдущего сообщения:\n---\n{replied_text}\n---\n\n"
-
-            prompt_text_for_model += text_content.strip()
-
-            # Если после всех обработок промпт пуст, но есть накопленные файлы в сессии,
-            # генерируем промпт по умолчанию
-            if not prompt_text_for_model.strip() and chat_session.files_to_upload:
-                if message.photo:
-                    prompt_text_for_model = "Проанализируй это изображение."
-                elif message.audio:
-                    prompt_text_for_model = "Проанализируй этот аудиофайл."
-                elif message.video:
-                    prompt_text_for_model = "Проанализируй это видео."
-                elif message.document:
-                    prompt_text_for_model = "Проанализируй этот документ."
-                else:
-                    prompt_text_for_model = "Проанализируй прикрепленные файлы."
-
-            # Финальная проверка
-            if not prompt_text_for_model.strip() and not chat_session.files_to_upload:
-                await message.answer("Пожалуйста, введите текст или прикрепите файл для отправки.")
-                return
-
-            is_pastebin = prompt_text_for_model.endswith("pastebin")
-            if is_pastebin:
-                prompt_text_for_model = prompt_text_for_model[: -len("pastebin")].strip()
-
-            final_prompt_for_model = f"{user_name}: {prompt_text_for_model}"
-
-            edit_message = await message.answer("Обрабатываю... Пожалуйста, подождите.")
-            response = await chat_session.send_message(final_prompt_for_model)
-
-            if is_pastebin:
-                paste_link = await upload_to_pastebin(response)
-                await edit_message.edit_text(f"Ответ загружен: {paste_link}")
-            else:
-                await send_ai_response(message, edit_message, response)
-
+        user = message.from_user
+        speaker = whitelist.get(message.chat.id, {}).get(user.id, user.full_name) if user else "Участник чата"
+        pastebin = text.rstrip().endswith("pastebin")
+        if pastebin:
+            text = text.rstrip()[: -len("pastebin")].strip()
+        prompt = _with_reply_context(text, await extract_reply_context(message))
+        placeholder = await message.answer("Обрабатываю... Пожалуйста, подождите.")
+        if isinstance(session, GeminiChatModel):
+            answer = await session.send_message(f"{speaker}: {prompt}", attachment=attachment)
         else:
-            if current_message_gemini_files:
-                await message.reply("Файл(ы) получены. Отправьте текстовое сообщение, чтобы обработать их.")
-            return
-
-    except APIKeyError:
-        await message.answer("Ошибка: Неверный API-ключ. Обратитесь к администратору.")
-    except RateLimitError:
-        await message.answer("Ошибка: Превышен лимит запросов. Попробуйте позже.")
-    except QuotaExceededError:
-        await message.answer("Ошибка: Превышена квота использования API.")
-    except UnexpectedResponseError:
-        await message.answer("Ошибка: Непредвиденный ответ от модели. Попробуйте позже.")
-    except ModelOverloadedError:
-        await message.answer("Ошибка: Модель временно перегружена. Пожалуйста, попробуйте позже.")
-    except AIModelError as e:
-        await message.answer(f"Ошибка: {str(e)}")
-    except Exception as e:
-        logger.exception("Произошла непредвиденная ошибка при отправке сообщения в GPT чат:")
-        await message.answer(f"Произошла непредвиденная ошибка: {e}")
-    # ! Блок `finally` для удаления файлов здесь не нужен, так как удаление происходит в GeminiChatModel.send_message !
+            answer = await session.send_message(prompt, attachment=attachment, speaker=speaker)
+        if pastebin:
+            link = await upload_to_pastebin(answer)
+            await placeholder.edit_text(f"Ответ загружен: {link}")
+        else:
+            await send_ai_response(message, placeholder, answer)
+    except Exception as error:
+        await _report_error(message, error, placeholder)
+    finally:
+        if attachment is not None and not queued:
+            attachment.file_path.unlink(missing_ok=True)

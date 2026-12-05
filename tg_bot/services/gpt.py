@@ -6,9 +6,7 @@ import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
-
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from core.config import SERPER_API_KEY
 from core.logger import logger
@@ -21,6 +19,7 @@ if TYPE_CHECKING:
     from google import genai
     from google.genai import types
     from google.genai.chats import AsyncChat
+
     from tg_bot.services.gemini_tools import SearchContext
 
 
@@ -31,9 +30,14 @@ def _load_gemini_runtime() -> None:
     import httpx as _httpx
     from google import genai as _genai
     from google.genai import types as _types
+
     from tg_bot.services.gemini_tools import (
         SearchContext as _SearchContext,
+    )
+    from tg_bot.services.gemini_tools import (
         build_gemini_config as _build_gemini_config,
+    )
+    from tg_bot.services.gemini_tools import (
         run_gemini_turn as _run_gemini_turn,
     )
     from tg_bot.services.web_search import WebSearchService
@@ -46,6 +50,7 @@ def _load_gemini_runtime() -> None:
     run_gemini_turn = _run_gemini_turn
     WEB_SEARCH = search
     genai = _genai  # Assignment last: marks the runtime fully initialized.
+
 
 # Re-export split helpers for existing imports.
 _ = (get_gpt_formatted_chunks, split_message_by_paragraphs, split_text_smart)
@@ -203,6 +208,8 @@ class GeminiFile:
 
     file_path: Path
     mime_type: str | None = None
+    filename: str | None = None
+    telegram_id: str | None = None
 
     def __post_init__(self):
         if not self.file_path.exists():
@@ -398,8 +405,10 @@ class GeminiChatModel(AIChatInterface):
             logger.error(f"Ошибка создания чата Gemini: {e}")
             raise AIModelError(f"Не удалось создать чат: {e}") from e
 
-    async def send_message(self, prompt: str) -> str:
+    async def send_message(self, prompt: str, *, attachment: GeminiFile | None = None) -> str:
         async with self._message_lock:
+            if attachment is not None:
+                self.add_file(attachment)
             return await self._send_message(prompt)
 
     async def _send_message(self, prompt: str) -> str:
@@ -407,11 +416,12 @@ class GeminiChatModel(AIChatInterface):
         if not self.chat:
             raise AIModelError("Чат не инициализирован. Вызовите new_chat() сначала.")
 
-        if not prompt.strip() and not self.files_to_upload:
+        files, self.files_to_upload = self.files_to_upload, []
+        if not prompt.strip() and not files:
             return ""
 
         # Список путей к локальным файлам, которые нужно удалить после попытки загрузки в Gemini API
-        files_to_delete_locally: list[Path] = []
+        files_to_delete_locally = [attachment.file_path for attachment in files]
 
         try:
             from google.genai import types
@@ -420,9 +430,9 @@ class GeminiChatModel(AIChatInterface):
             if prompt.strip():
                 message_parts.append(types.Part.from_text(text=prompt))
 
-            if self.files_to_upload:
+            if files:
                 uploaded_files = []
-                for gemini_file in self.files_to_upload:
+                for gemini_file in files:
                     try:
                         # Асинхронно загружаем файл, используя file_path и mime_type из объекта GeminiFile
                         uploaded_file = await self.client.aio.files.upload(
@@ -434,18 +444,13 @@ class GeminiChatModel(AIChatInterface):
                             ),
                         )
                         uploaded_files.append(uploaded_file)
-                        # Добавляем путь в список для удаления ТОЛЬКО после успешной загрузки в Gemini
-                        files_to_delete_locally.append(gemini_file.file_path)
                     except Exception as upload_e:
                         logger.error(f"Ошибка загрузки файла {gemini_file.file_path} в Gemini File API: {upload_e}")
-                        # Если загрузка не удалась, файл останется локально
                         continue
 
                 message_parts.extend(
                     await asyncio.gather(*[wait_for_file_active(self.client, file) for file in uploaded_files])
                 )
-
-                self.files_to_upload.clear()  # Очищаем список объектов GeminiFile
 
             return await run_gemini_turn(
                 self.chat, message_parts, WEB_SEARCH, self.model, self.system_prompt, self.search_context
@@ -457,16 +462,16 @@ class GeminiChatModel(AIChatInterface):
                 raise ModelOverloadedError("Модель временно перегружена брадок.") from e
             raise UnexpectedResponseError(f"Ошибка чата Gemini: {e}") from e
         finally:
-            # Удаляем локальные временные файлы, которые были успешно загружены в Gemini API
+            # Удаляем локальные временные файлы завершённого хода.
             for local_path in files_to_delete_locally:
                 if local_path.exists():
                     local_path.unlink(missing_ok=True)
-                    logger.info(
-                        f"Deleted temporary local file after successful upload to Gemini File API: {local_path}"
-                    )
+                    logger.info(f"Deleted local Gemini attachment: {local_path}")
 
     def close(self) -> None:
         self.chat = None
+        for attachment in self.files_to_upload:
+            attachment.file_path.unlink(missing_ok=True)
         self.files_to_upload.clear()
         closer = getattr(self.client, "close", None)
         if callable(closer):
@@ -474,3 +479,27 @@ class GeminiChatModel(AIChatInterface):
                 closer()
             except Exception:
                 logger.debug("Failed to close Gemini client", exc_info=True)
+
+
+if TYPE_CHECKING:
+    from tg_bot.services.openai_provider import OpenAIResponsesChat, OpenAIResponsesModel
+
+
+def create_ai_model() -> GeminiModel | OpenAIResponsesModel:
+    from core import config
+
+    if config.AI_PROVIDER == "openai":
+        from tg_bot.services.openai_provider import OpenAIResponsesModel
+
+        return OpenAIResponsesModel(config.OPENAI_API_KEY, config.OPENAI_MODEL)
+    return GeminiModel(config.GEMINI_API_KEY, config.GEMINI_MODEL)
+
+
+def create_ai_chat() -> GeminiChatModel | OpenAIResponsesChat:
+    from core import config
+
+    if config.AI_PROVIDER == "openai":
+        from tg_bot.services.openai_provider import OpenAIResponsesChat
+
+        return OpenAIResponsesChat(config.OPENAI_API_KEY, config.OPENAI_MODEL)
+    return GeminiChatModel(config.GEMINI_API_KEY, config.GEMINI_MODEL)

@@ -61,8 +61,7 @@ async def main():
 
 if __name__ == "__main__":
     if platform.system() == "Windows":
-        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-        logger.info("Используется WindowsSelectorEventLoopPolicy для Windows.")
+        # The default Windows event loop supports async FFmpeg/FFprobe subprocesses.
         asyncio.run(main())
     elif platform.system() == "Linux":
         try:
