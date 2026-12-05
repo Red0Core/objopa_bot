@@ -21,7 +21,7 @@ from core.logger import logger
 from core.memory import AIOHTTP_CONNECTOR_LIMIT, start_memory_maintenance, trim_memory
 from tg_bot.routers import setup_routers
 from tg_bot.services.message_queue import MessageQueue
-from tg_bot.tasks.sheduled import on_startup
+from tg_bot.tasks.startup import BackgroundTasks
 
 
 def _build_storage():
@@ -46,9 +46,11 @@ async def main():
     dp = Dispatcher(storage=_build_storage(), fsm_strategy=FSMStrategy.CHAT)
     MessageQueue(bot=bot)
 
+    background = BackgroundTasks()
     setup_routers(dp)
-    dp.startup.register(on_startup)
+    dp.startup.register(background.start)
     dp.startup.register(start_memory_maintenance)
+    dp.shutdown.register(background.stop)
 
     try:
         await dp.start_polling(
@@ -56,6 +58,7 @@ async def main():
             allowed_updates=dp.resolve_used_update_types(),
         )
     finally:
+        await background.stop()
         await bot.session.close()
         trim_memory()
 
