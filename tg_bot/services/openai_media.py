@@ -48,7 +48,7 @@ async def _run(*command: str, timeout: int = 35) -> bytes:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
-    except (OSError, NotImplementedError):
+    except OSError, NotImplementedError:
         raise AIModelError("Для обработки медиа нужны FFmpeg и FFprobe.") from None
     try:
         stdout, _ = await asyncio.wait_for(process.communicate(), timeout)
@@ -107,7 +107,7 @@ async def probe(path: Path) -> MediaInfo:
             int(video.get("height", 0)),
             int(video.get("index", -1)),
         )
-    except (KeyError, ValueError, TypeError):
+    except KeyError, ValueError, TypeError:
         raise AIModelError("Не удалось определить длительность или дорожки медиафайла.") from None
 
 
@@ -155,6 +155,8 @@ async def prepare_media(path: Path, suffix: str, *, video: bool, directory: Path
 
 async def _prepare_media(path: Path, suffix: str, *, video: bool, directory: Path) -> PreparedMedia:
     info = await probe(path)
+    if suffix == ".webm":
+        video = info.video_index >= 0
     limit = config.OPENAI_VIDEO_MAX_DURATION if video else config.OPENAI_AUDIO_MAX_DURATION
     if info.duration > limit:
         raise AIModelError(f"Длительность файла превышает лимит {limit} секунд.")
