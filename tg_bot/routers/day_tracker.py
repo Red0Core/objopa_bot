@@ -1,6 +1,7 @@
 import html
 import os
 from datetime import datetime, timedelta
+from functools import lru_cache
 from typing import cast
 
 import ujson
@@ -8,13 +9,18 @@ from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import Message
 
-from core.config import STORAGE_DIR
+from core.config import GEMINI_API_KEY, GEMINI_MODEL, STORAGE_DIR
+from tg_bot.services.gpt import GeminiModel
 from tg_bot.utils.text_split import get_gpt_formatted_chunks
-
-from .mention_dice import get_ai_client
 
 track_router = Router()
 TRACK_FILE = STORAGE_DIR / "trackers.json"
+
+
+@lru_cache(maxsize=1)
+def get_ai_client() -> GeminiModel:
+    """Initialize Gemini when the daily tracker first needs it."""
+    return GeminiModel(api_key=GEMINI_API_KEY, model=GEMINI_MODEL)
 
 
 # ===== Хранилище =====

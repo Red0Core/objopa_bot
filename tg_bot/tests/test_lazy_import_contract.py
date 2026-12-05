@@ -44,22 +44,29 @@ def test_gpt_module_does_not_import_heavy_sdk_on_router_registration():
         assert any(isinstance(x,ast.Call) and isinstance(x.func,ast.Name) and x.func.id=='_load_gemini_runtime' for x in ast.walk(init))
 
 
-def test_dice_does_not_instantiate_gemini_during_import():
-    t = tree('tg_bot/routers/mention_dice.py')
-    assert not any(isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and isinstance(n.value.func,ast.Name) and n.value.func.id=='GeminiModel' for n in t.body)
-    get_client = function(t, 'get_ai_client')
-    assert any(isinstance(x,ast.Call) and isinstance(x.func,ast.Name) and x.func.id=='GeminiModel' for x in ast.walk(get_client))
-    tracker = (ROOT/'tg_bot/routers/day_tracker.py').read_text(encoding='utf-8')
-    assert 'AI_CLIENT' not in tracker
-    assert tracker.count('get_ai_client().get_response(') == 2
+def test_dice_and_tracker_load_their_own_models_lazily():
+    dice = "tg_bot/routers/mention_dice.py"
+    assert "tg_bot.services.openai_provider" not in module_import_names(dice)
+    respond = function(tree(dice), "_get_dice_response")
+    assert any(
+        isinstance(x, ast.ImportFrom) and x.module == "tg_bot.services.openai_provider" for x in ast.walk(respond)
+    )
+    get_client = function(tree("tg_bot/routers/day_tracker.py"), "get_ai_client")
+    assert any(
+        isinstance(x, ast.Call) and isinstance(x.func, ast.Name) and x.func.id == "GeminiModel"
+        for x in ast.walk(get_client)
+    )
+    tracker = (ROOT / "tg_bot/routers/day_tracker.py").read_text(encoding="utf-8")
+    assert "AI_CLIENT" not in tracker
+    assert tracker.count("get_ai_client().get_response(") == 2
 
 
 def test_worker_registry_is_lazy_and_preserves_all_pipeline_names():
-    t = tree('workers/queue_listener.py')
+    t = tree("workers/queue_listener.py")
     names = module_import_names('workers/queue_listener.py')
     assert not any(x.startswith('workers.') and x.endswith('_pipeline') for x in names)
     registry = next(n.value for n in t.body if isinstance(n,ast.AnnAssign) and getattr(n.target,'id',None)=='PIPELINE_TYPE_REGISTRY')
-    specs = dict(zip([k.value for k in registry.keys],[v.value for v in registry.values]))
+    specs = dict(zip([k.value for k in registry.keys],[v.value for v in registry.values], strict=True))
     assert set(specs) == {'video_generation','image_generation','animation_generation','delete_image_folder','concat_animations','reset_worker_session','set_animations_force'}
     assert all(v.startswith('workers.') and ':' in v for v in specs.values())
     process = function(t,'process_task')

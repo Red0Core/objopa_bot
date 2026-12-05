@@ -12,7 +12,7 @@ TTL = 86400
 MAX_BYTES = 131072
 
 
-def render(value: Any) -> str:
+def render(value: Any, *, display_math: bool = False) -> str:
     if isinstance(value, str):
         return value
     if isinstance(value, list):
@@ -23,7 +23,10 @@ def render(value: Any) -> str:
         return ""
     kind = value.get("type", "")
     text = render(value.get("text", ""))
-    blocks = "\n\n".join(render(block) for block in value.get("blocks", []))
+    blocks = "\n\n".join(render(block, display_math=True) for block in value.get("blocks", []))
+    if kind == "mathematical_expression":
+        delimiter = "$$" if display_math else "$"
+        return f"{delimiter}{value['expression']}{delimiter}"
     if kind == "url":
         return f"[{text}]({value['url']})"
     if kind == "heading":

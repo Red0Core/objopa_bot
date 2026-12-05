@@ -4,8 +4,9 @@ from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramNot
 from aiogram.types import InputRichMessage, Message
 
 from core.logger import logger
-from tg_bot.services.gpt import get_gpt_formatted_chunks
 from tg_bot.services.message_context import remember_response
+from tg_bot.utils.telegram_math import format_telegram_math
+from tg_bot.utils.text_split import get_gpt_formatted_chunks
 
 RICH_MAX_CHARS = 32768
 
@@ -33,8 +34,9 @@ async def send_ai_response(message: Message, placeholder: Message | None, respon
     """Only definitive API rejections trigger retries, never ambiguous network failures."""
     if not response_text.strip():
         response_text = "Модель вернула пустой ответ."
-    if _rich_fits(response_text):
-        rich = InputRichMessage(markdown=response_text)
+    rich_markdown = format_telegram_math(response_text, rich=True)
+    if _rich_fits(rich_markdown):
+        rich = InputRichMessage(markdown=rich_markdown)
         try:
             if placeholder is not None:
                 try:
@@ -49,14 +51,15 @@ async def send_ai_response(message: Message, placeholder: Message | None, respon
                         raise
             sent = await message.answer_rich(rich, reply_parameters=message.as_reply_parameters())
             await remember_response(sent, response_text)
-        except (TelegramBadRequest, TelegramNotFound, NotImplementedError):
+        except TelegramBadRequest, TelegramNotFound, NotImplementedError:
             logger.info("Rich AI response rejected; using MarkdownV2 fallback")
         else:
             await _remove_placeholder(placeholder)
             return
 
     # Long/block-heavy content uses the established safe legacy splitter.
-    chunks = get_gpt_formatted_chunks(response_text)
+    legacy_markdown = format_telegram_math(response_text, rich=False)
+    chunks = get_gpt_formatted_chunks(legacy_markdown, latex_escape=False)
     if not chunks:
         await _send_legacy(message, placeholder, response_text, plain=True)
     else:

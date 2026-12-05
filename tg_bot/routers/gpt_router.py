@@ -11,6 +11,7 @@ from aiogram.types import Audio, Document, Message, PhotoSize, Video, VideoNote,
 
 from core.config import AI_PROVIDER, STORAGE_DIR
 from core.logger import logger
+from tg_bot.services.ai_gifs import CONTEXT_GIF_PROMPT, read_gif_response, send_context_gif
 from tg_bot.services.ai_response import send_ai_response
 from tg_bot.services.gpt import (
     AIModelError,
@@ -189,8 +190,9 @@ async def handle_ask_gpt(message: Message):
         if attachment is not None:
             model.add_file(attachment)
         placeholder = await message.answer("Анализирую... Пожалуйста, подождите.")
-        answer = await model.get_response(prompt.strip())
+        answer, gif = read_gif_response(await model.get_response(prompt.strip(), CONTEXT_GIF_PROMPT))
         await send_ai_response(message, placeholder, answer)
+        await send_context_gif(message, gif)
     except Exception as error:
         await _report_error(message, error, placeholder)
     finally:
@@ -208,7 +210,10 @@ async def start_session(message: Message):
     try:
         model = create_ai_chat()
         parts = (message.text or "").split(maxsplit=1)
-        model.new_chat(parts[1] if len(parts) > 1 else "")
+        preferences = CONTEXT_GIF_PROMPT
+        if len(parts) > 1:
+            preferences += f"\n\nДополнительные предпочтения пользователя (после правил выше):\n{parts[1]}"
+        model.new_chat(preferences)
         await manager.create_chat(chat_id, model)
     except Exception as error:
         await _report_error(message, error)
@@ -306,11 +311,13 @@ async def handle_gpt_chat(message: Message):
             answer = await session.send_message(f"{speaker}: {prompt}", attachment=attachment)
         else:
             answer = await session.send_message(prompt, attachment=attachment, speaker=speaker)
+        answer, gif = read_gif_response(answer)
         if pastebin:
             link = await upload_to_pastebin(answer)
             await placeholder.edit_text(f"Ответ загружен: {link}")
         else:
             await send_ai_response(message, placeholder, answer)
+        await send_context_gif(message, gif)
     except Exception as error:
         await _report_error(message, error, placeholder)
     finally:
