@@ -80,15 +80,25 @@ async def test_responses_search_and_clickable_citations(api, monkeypatch):
     assert request["max_output_tokens"] == config.OPENAI_MAX_OUTPUT_TOKENS
     assert request["store"] is False
     assert "Be brief" in request["instructions"] and "Serper" not in request["instructions"]
-    assert "moderately detailed" in request["instructions"]
-    assert "Preserve the important sections, numerical results and meaningful details" in request["instructions"]
-    assert "respect explicit requests for brevity" in request["instructions"]
-    assert "Preserve valid web citations and clickable source links" in request["instructions"]
+    assert "Give useful detail for substantial questions." in request["instructions"]
+    assert "preserve important sections, figures, conditions and conclusions" in request["instructions"]
+    assert "respect requests for brevity" in request["instructions"]
+    assert "Cite sources beside the claims they support." in request["instructions"]
     assert request["input"][0]["content"][0]["text"].endswith("https://example.com/doc")
     assert factory.call_args.kwargs["max_retries"] == 0
     with pytest.raises(gpt.AIModelError, match="публичные"):
         await model.get_response("http://127.0.0.1/")
     assert client.responses.create.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_output_text_fallback_removes_unannotated_native_citation(api):
+    client, _ = api
+    result = client.responses.create.return_value
+    result.output = []
+    result.output_text = "Answer. \ue200cite\ue202turn0search0\ue201"
+
+    assert await OpenAIResponsesModel("fake", "gpt-6-luna").get_response("Question") == "Answer."
 
 
 @pytest.mark.asyncio
@@ -137,6 +147,8 @@ async def test_inline_attachments_preserve_filename_and_data(api, tmp_path, file
     assert (parts[2].get("image_url") or parts[2]["file_data"]).endswith("dGVzdCBzb3VyY2U=")
     if kind == "input_file":
         assert parts[2]["filename"] == filename
+    else:
+        assert parts[2]["detail"] == "high"
     assert not file.file_path.exists()
 
 
@@ -200,7 +212,9 @@ async def test_video_samples_across_duration_and_followup_does_not_repeat_media(
     assert "Use short sentences" in request["instructions"]
     parts = request["input"][0]["content"]
     assert "Alice" in parts[0]["text"] and "Bob" in request["input"][-1]["content"][0]["text"]
-    assert sum(part["type"] == "input_image" for part in parts) == expected_frames
+    frames = [part for part in parts if part["type"] == "input_image"]
+    assert len(frames) == expected_frames
+    assert all(part["detail"] == "low" for part in frames)
     assert any("Расшифровка речи" in part.get("text", "") for part in parts) is has_audio
     assert client.audio.transcriptions.create.await_count == int(has_audio)
     assert len(operations) == expected_frames + int(has_audio)
@@ -210,6 +224,31 @@ async def test_video_samples_across_duration_and_followup_does_not_repeat_media(
     await second.send_message("Different user")
     assert len(client.responses.create.call_args.kwargs["input"]) == 1
     assert not file.file_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_quoted_attachment_is_sent_if_its_history_turn_is_pruned(api, tmp_path, monkeypatch):
+    client, _ = api
+    chat = OpenAIResponsesChat("fake", "gpt-6-luna")
+    older = attachment(tmp_path, "older.png", "image/png", b"a" * 1200)
+    older.telegram_id = "older"
+    recent = attachment(tmp_path, "recent.png", "image/png", b"b" * 500)
+    recent.telegram_id = "recent"
+    await chat.send_message("Original question " + "x" * 300, attachment=older)
+    await chat.send_message("More recent question", attachment=recent)
+
+    monkeypatch.setattr(openai_provider, "MAX_HISTORY_BYTES", openai_provider._payload_size(chat._history) + 16)
+    quoted = attachment(tmp_path, "older.png", "image/png", b"a" * 1200)
+    quoted.telegram_id = "older"
+    await chat.send_message("One more detail in the first image " + "x" * 125, attachment=quoted)
+
+    request = client.responses.create.await_args.kwargs["input"]
+    assert [item["role"] for item in request] == ["user", "assistant", "user"]
+    assert request[0]["content"][1]["text"] == "Изображение: recent.png"
+    assert request[-1]["content"][1]["text"] == "Изображение: older.png"
+    assert request[-1]["content"][2]["type"] == "input_image"
+    assert chat._attachment_ids == [{"recent"}, {"older"}]
+    assert not quoted.file_path.exists()
 
 
 @pytest.mark.asyncio
@@ -363,8 +402,10 @@ async def test_ask_and_chat_send_instructions_and_preserve_rich_markdown(api, mo
     monkeypatch.setattr(Message, "edit_text", edit)
     monkeypatch.setattr(Message, "answer", AsyncMock(return_value=telegram_message(text="working")))
     monkeypatch.setattr(ai_response, "remember_response", AsyncMock())
+    marker = "\ue200cite\ue202turn0search0\ue202turn0search1\ue201"
     markdown = (
-        "## Findings\n\n**Main result.**\n\n| Model | Score |\n|---|---|\n| Luna | **92** |\n\n"
+        "## Findings\n\n**Main result.**\n\n| Model | Score |\n|---|---|\n"
+        f"| Luna | **92** {marker} |\n\n"
         "1. Main point\n   - Detail\n\n[Report](https://example.com/report)"
     )
     output = client.responses.create.return_value.output[0].content[0]
@@ -380,14 +421,14 @@ async def test_ask_and_chat_send_instructions_and_preserve_rich_markdown(api, mo
         ),
         SimpleNamespace(
             type="url_citation",
-            start_index=score_start,
-            end_index=score_start + len("**92**"),
+            start_index=score_start + len("**92** "),
+            end_index=score_start + len(f"**92** {marker}"),
             url="https://example.com/score",
         ),
     ]
     expected_markdown = markdown.replace(
         "**Main result.**", "**Main result.** [1](https://example.com/methodology)"
-    ).replace("**92** |", "**92** [2](https://example.com/score) |")
+    ).replace(f"**92** {marker} |", "**92** [2](https://example.com/score) |")
     source = {"message_id": 6, "date": 0, "chat": {"id": 1, "type": "private"}, **reply}
 
     await gpt_router.handle_ask_gpt(telegram_message(text="/ask new question", reply_to_message=source))
@@ -396,9 +437,9 @@ async def test_ask_and_chat_send_instructions_and_preserve_rich_markdown(api, mo
     assert client.responses.create.await_count == 3
     ask, first, follow_up = [call.kwargs for call in client.responses.create.await_args_list]
     for request in (ask, first, follow_up):
-        assert "ANSWER STYLE AND PRESENTATION:" in request["instructions"]
-        assert "TABLES AND MOBILE READABILITY:" in request["instructions"]
-        assert "ARTICLE AND WEBSITE SUMMARIZATION:" in request["instructions"]
+        assert "Use standard Markdown for mobile reading" in request["instructions"]
+        assert "Video contains sampled frames" in request["instructions"]
+        assert "Use web_search for current facts and to inspect requested public pages" in request["instructions"]
         assert request["text"] == {"verbosity": "medium"}
         assert request["store"] is False
         assert "previous_response_id" not in request
@@ -497,7 +538,7 @@ async def test_installed_sdk_serializes_responses_and_transcription(monkeypatch,
         assert body["max_tool_calls"] == 6 and body["reasoning"]["effort"] == "medium"
         assert body["text"] == {"verbosity": "high"}
         assert body["max_output_tokens"] == 16384
-        assert body["instructions"].startswith("You are a Telegram assistant using OpenAI Responses API")
+        assert body["instructions"].startswith("You are a Telegram assistant using model gpt-6-luna.")
         assert "Test transcript" in body["input"][0]["content"][1]["text"]
         return httpx2.Response(
             200,
