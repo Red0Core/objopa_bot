@@ -4,6 +4,7 @@ import asyncio
 import mimetypes
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -287,6 +288,7 @@ class GeminiModel(AIModelInterface):
         """Получает ответ от Gemini."""
         if not prompt.strip() and not self.files_to_upload:
             return ""
+        files, self.files_to_upload = self.files_to_upload, []
 
         # Список путей к локальным файлам, которые нужно удалить после попытки загрузки в Gemini API
         files_to_delete_locally: list[Path] = []
@@ -298,9 +300,9 @@ class GeminiModel(AIModelInterface):
 
             config = build_gemini_config(self.model, system_prompt)
 
-            if self.files_to_upload:
+            if files:
                 uploaded_files = []
-                for gemini_file in self.files_to_upload:
+                for gemini_file in files:
                     try:
                         # Загружаем файл, используя file_path и mime_type из объекта GeminiFile
                         # Передаем mime_type=None, если он 'application/octet-stream', чтобы Gemini сам определил
@@ -317,17 +319,20 @@ class GeminiModel(AIModelInterface):
                         # Добавляем путь в список для удаления ТОЛЬКО после успешной загрузки в Gemini
                         files_to_delete_locally.append(gemini_file.file_path)
                     except Exception as upload_e:
+                        if len(files) > 1:
+                            raise AIModelError("Gemini не смог загрузить все вложения запроса.") from upload_e
                         logger.error(f"Ошибка загрузки файла {gemini_file.file_path} в Gemini File API: {upload_e}")
                         # Если загрузка не удалась, файл останется локально для возможной отладки
                         continue
                 contents.extend(
                     await asyncio.gather(*[wait_for_file_active(self.client, file) for file in uploaded_files])
                 )
-                self.files_to_upload.clear()  # Очищаем список объектов GeminiFile
 
             chat = self.client.aio.chats.create(model=self.model, config=config)
             return await run_gemini_turn(chat, contents, WEB_SEARCH, self.model, system_prompt)
 
+        except AIModelError:
+            raise
         except Exception as e:
             logger.error(f"Ошибка при запросе к Gemini: {e}")
             if "error" in str(e).lower() and "model is overloaded" in str(e).lower():
@@ -385,7 +390,12 @@ class GeminiChatModel(AIChatInterface):
 
     def add_file(self, gemini_file: GeminiFile) -> None:
         """Добавляет файл для использования в следующем сообщении к Gemini Chat."""
-        self.files_to_upload.append(gemini_file)
+        self.add_files((gemini_file,))
+
+    def add_files(self, attachments: Sequence[GeminiFile]) -> None:
+        if self.chat is None:
+            raise AIModelError("Чат не инициализирован. Вызовите new_chat() сначала.")
+        self.files_to_upload.extend(attachments)
 
     def new_chat(self, system_prompt: str = "") -> None:
         """Создает новый чат."""
@@ -400,10 +410,11 @@ class GeminiChatModel(AIChatInterface):
             logger.error(f"Ошибка создания чата Gemini: {e}")
             raise AIModelError(f"Не удалось создать чат: {e}") from e
 
-    async def send_message(self, prompt: str, *, attachment: GeminiFile | None = None) -> str:
+    async def send_message(
+        self, prompt: str, *, attachment: GeminiFile | None = None, attachments: Sequence[GeminiFile] = ()
+    ) -> str:
         async with self._message_lock:
-            if attachment is not None:
-                self.add_file(attachment)
+            self.add_files((attachment, *attachments) if attachment is not None else attachments)
             return await self._send_message(prompt)
 
     async def _send_message(self, prompt: str) -> str:
@@ -440,6 +451,8 @@ class GeminiChatModel(AIChatInterface):
                         )
                         uploaded_files.append(uploaded_file)
                     except Exception as upload_e:
+                        if len(files) > 1:
+                            raise AIModelError("Gemini не смог загрузить все вложения запроса.") from upload_e
                         logger.error(f"Ошибка загрузки файла {gemini_file.file_path} в Gemini File API: {upload_e}")
                         continue
 
@@ -451,6 +464,8 @@ class GeminiChatModel(AIChatInterface):
                 self.chat, message_parts, WEB_SEARCH, self.model, self.system_prompt, self.search_context
             )
 
+        except AIModelError:
+            raise
         except Exception as e:
             logger.error(f"Ошибка отправки сообщения в Gemini чат: {e}")
             if "error" in str(e).lower() and "model is overloaded" in str(e).lower():

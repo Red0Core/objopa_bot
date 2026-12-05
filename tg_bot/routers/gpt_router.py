@@ -1,6 +1,7 @@
 import io
 import mimetypes
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 
 import aiofiles
@@ -11,8 +12,8 @@ from aiogram.types import Audio, Document, Message, PhotoSize, Video, VideoNote,
 
 from core.config import AI_PROVIDER, STORAGE_DIR
 from core.logger import logger
-from tg_bot.services.ai_gifs import CONTEXT_GIF_PROMPT, read_gif_response, send_context_gif
-from tg_bot.services.ai_response import send_ai_response
+from tg_bot.services.ai_gifs import ASK_GIF_PROMPT, CONTEXT_GIF_PROMPT, read_gif_response, send_context_gif
+from tg_bot.services.ai_response import remove_placeholder, send_ai_response
 from tg_bot.services.gpt import (
     AIModelError,
     APIKeyError,
@@ -26,11 +27,14 @@ from tg_bot.services.gpt import (
     create_ai_model,
 )
 from tg_bot.services.gptchat_manager import ChatSessionManager
+from tg_bot.services.media_group_collector import MediaGroupCollector
 from tg_bot.services.message_context import extract_message_text, extract_reply_context
 from tg_bot.services.openai_media import MAX_TELEGRAM_FILE_BYTES
 from tg_bot.services.pastebin import upload_to_pastebin
 
 router = Router()
+media_collector = MediaGroupCollector()
+router.message.outer_middleware(media_collector)
 
 WHITELIST_PATH = STORAGE_DIR / "whitelist_gpt.json"
 
@@ -139,6 +143,50 @@ async def _download_attachment(message: Message, source: Message) -> GeminiFile 
         raise
 
 
+async def _download_attachments(message: Message, sources: tuple[Message, ...]) -> list[GeminiFile]:
+    if AI_PROVIDER == "openai" and len(sources) > 1:
+        from tg_bot.services.openai_provider import MAX_ATTACHMENTS
+
+        if len(sources) > MAX_ATTACHMENTS:
+            raise AIModelError(f"OpenAI принимает до {MAX_ATTACHMENTS} вложений в одном запросе.")
+    attachments = []
+    try:
+        total_size = 0
+        for source in sources:
+            attachment = await _download_attachment(message, source)
+            if attachment is None:
+                if len(sources) > 1:
+                    raise AIModelError("В альбоме есть вложение неподдерживаемого типа.")
+                continue
+            attachments.append(attachment)
+            if AI_PROVIDER == "openai" and len(sources) > 1:
+                total_size += attachment.file_path.stat().st_size
+                if total_size > MAX_TELEGRAM_FILE_BYTES:
+                    raise AIModelError("Общий размер вложений для OpenAI превышает 20 МБ.")
+        return attachments
+    except BaseException:
+        for attachment in attachments:
+            attachment.file_path.unlink(missing_ok=True)
+        raise
+
+
+def _album_text(messages: Iterable[Message]) -> str:
+    texts = dict.fromkeys(extract_message_text(item).strip() for item in messages)
+    return "\n".join(filter(None, texts))
+
+
+async def _reply_sources(message: Message) -> tuple[Message, ...]:
+    return await media_collector.members(message.reply_to_message) if message.reply_to_message else ()
+
+
+async def _reply_text(message: Message, sources: tuple[Message, ...]) -> str:
+    if len(sources) > 1 and not (message.quote and message.quote.text):
+        album_text = _album_text(sources)
+        if album_text:
+            return album_text
+    return await extract_reply_context(message)
+
+
 def _with_reply_context(question: str, reply: str) -> str:
     if not reply:
         return question
@@ -168,35 +216,43 @@ async def _report_error(message: Message, error: Exception, placeholder: Message
 
 
 @router.message(Command("ask"))
-async def handle_ask_gpt(message: Message):
-    attachment = None
+async def handle_ask_gpt(message: Message, media_album: tuple[Message, ...] = ()):
+    attachments: list[GeminiFile] = []
     placeholder = None
     try:
         parts = (message.text or message.caption or "").split(maxsplit=1)
         question = parts[1] if len(parts) > 1 else ""
-        reply = await extract_reply_context(message)
-        source = message.reply_to_message or message
-        attachment = await _download_attachment(message, source)
-        if attachment is None and source is not message:
-            attachment = await _download_attachment(message, message)
-        if attachment is not None and not question:
-            question = "Проанализируй прикреплённый файл."
+        other_captions = _album_text(item for item in media_album if item.message_id != message.message_id)
+        question = "\n".join(filter(None, (question, other_captions)))
+        reply_sources = await _reply_sources(message)
+        reply = await _reply_text(message, reply_sources)
+        attachments = await _download_attachments(message, media_album or reply_sources or (message,))
+        if not attachments and reply_sources and not media_album:
+            attachments = await _download_attachments(message, (message,))
+        if attachments and not question:
+            question = "Проанализируй альбом." if len(attachments) > 1 else "Проанализируй прикреплённый файл."
         prompt = _with_reply_context(question, reply)
         if not prompt.strip():
             await message.answer("Использование: /ask <вопрос> или /ask в ответ на сообщение с вложением.")
             return
 
         model = create_ai_model()
-        if attachment is not None:
+        for attachment in attachments:
             model.add_file(attachment)
         placeholder = await message.answer("Анализирую... Пожалуйста, подождите.")
-        answer, gif = read_gif_response(await model.get_response(prompt.strip(), CONTEXT_GIF_PROMPT))
-        await send_ai_response(message, placeholder, answer)
-        await send_context_gif(message, gif)
+        answer, gif = read_gif_response(await model.get_response(prompt.strip(), ASK_GIF_PROMPT), allow_gif_only=True)
+        if gif and not answer:
+            if await send_context_gif(message, gif):
+                await remove_placeholder(placeholder)
+            else:
+                await placeholder.edit_text("Не удалось отправить реакцию.")
+        else:
+            await send_ai_response(message, placeholder, answer)
+            await send_context_gif(message, gif)
     except Exception as error:
         await _report_error(message, error, placeholder)
     finally:
-        if attachment is not None:
+        for attachment in attachments:
             attachment.file_path.unlink(missing_ok=True)
 
 
@@ -263,8 +319,8 @@ async def add_user_to_whitelist(message: Message):
     | F.voice
     | F.video_note
 )
-async def handle_gpt_chat(message: Message):
-    text = extract_message_text(message)
+async def handle_gpt_chat(message: Message, media_album: tuple[Message, ...] = ()):
+    text = _album_text(media_album) if media_album else extract_message_text(message)
     if text.startswith("/"):
         return
     manager = ChatSessionManager()
@@ -279,25 +335,25 @@ async def handle_gpt_chat(message: Message):
     elif not isinstance(session, GeminiChatModel):
         return
 
-    attachment = None
+    attachments: list[GeminiFile] = []
     placeholder = None
     queued = False
     try:
-        attachment = await _download_attachment(message, message)
+        attachments = await _download_attachments(message, media_album or (message,))
+        reply_sources = await _reply_sources(message) if text else ()
         if (
-            AI_PROVIDER == "openai"
-            and attachment is None
-            and text
-            and message.reply_to_message
+            reply_sources
+            and (AI_PROVIDER == "openai" or reply_sources[0].media_group_id)
+            and not attachments
             and not session.files_to_upload
         ):
-            # An explicitly quoted attachment can be analysed without posting it again.
-            attachment = await _download_attachment(message, message.reply_to_message)
+            attachments = await _download_attachments(message, reply_sources)
         if not text:
-            if attachment is not None:
-                session.add_file(attachment)
+            if attachments:
+                session.add_files(attachments)
                 queued = True
-                await message.reply("Файл получен. Отправьте вопрос для обработки.")
+                notice = "Альбом получен." if len(attachments) > 1 else "Файл получен."
+                await message.reply(f"{notice} Отправьте вопрос для обработки.")
             return
 
         user = message.from_user
@@ -305,12 +361,14 @@ async def handle_gpt_chat(message: Message):
         pastebin = text.rstrip().endswith("pastebin")
         if pastebin:
             text = text.rstrip()[: -len("pastebin")].strip()
-        prompt = _with_reply_context(text, await extract_reply_context(message))
+        prompt = _with_reply_context(text, await _reply_text(message, reply_sources))
         placeholder = await message.answer("Обрабатываю... Пожалуйста, подождите.")
+        single = attachments[0] if len(attachments) == 1 else None
+        album_files = attachments if len(attachments) > 1 else ()
         if isinstance(session, GeminiChatModel):
-            answer = await session.send_message(f"{speaker}: {prompt}", attachment=attachment)
+            answer = await session.send_message(f"{speaker}: {prompt}", attachment=single, attachments=album_files)
         else:
-            answer = await session.send_message(prompt, attachment=attachment, speaker=speaker)
+            answer = await session.send_message(prompt, attachment=single, attachments=album_files, speaker=speaker)
         answer, gif = read_gif_response(answer)
         if pastebin:
             link = await upload_to_pastebin(answer)
@@ -321,5 +379,6 @@ async def handle_gpt_chat(message: Message):
     except Exception as error:
         await _report_error(message, error, placeholder)
     finally:
-        if attachment is not None and not queued:
-            attachment.file_path.unlink(missing_ok=True)
+        if not queued:
+            for attachment in attachments:
+                attachment.file_path.unlink(missing_ok=True)

@@ -226,7 +226,10 @@ class OpenAIResponsesModel(AIModelInterface):
         self.files_to_upload: list[GeminiFile] = []
 
     def add_file(self, attachment: GeminiFile) -> None:
-        _append_attachment(self.files_to_upload, attachment)
+        self.add_files((attachment,))
+
+    def add_files(self, attachments: Sequence[GeminiFile]) -> None:
+        _append_attachments(self.files_to_upload, attachments)
 
     def close(self) -> None:
         for attachment in self.files_to_upload:
@@ -267,7 +270,7 @@ class OpenAIResponsesModel(AIModelInterface):
                     retained_turns = (len(request) - 1) // 2
                     retained_ids = history_attachment_ids[len(history_attachment_ids) - retained_turns :]
                     if not any(quoted_attachment.telegram_id in ids for ids in retained_ids):
-                        _append_attachment(files, quoted_attachment)
+                        _append_attachments(files, (quoted_attachment,))
                         content.extend(await self._attachment(client, quoted_attachment, media_cache))
                         if _payload_size(content) > MAX_HISTORY_BYTES:
                             raise AIModelError("Подготовленные вложения превышают общий лимит запроса.")
@@ -451,11 +454,15 @@ class OpenAIResponsesModel(AIModelInterface):
         return answer
 
 
-def _append_attachment(files: list[GeminiFile], attachment: GeminiFile) -> None:
-    sizes = sum(file.file_path.stat().st_size for file in files)
-    if len(files) >= MAX_ATTACHMENTS or sizes + attachment.file_path.stat().st_size > MAX_TELEGRAM_FILE_BYTES:
+def _append_attachments(files: list[GeminiFile], attachments: Sequence[GeminiFile]) -> None:
+    if not attachments:
+        return
+    if (
+        len(files) + len(attachments) > MAX_ATTACHMENTS
+        or sum(file.file_path.stat().st_size for file in (*files, *attachments)) > MAX_TELEGRAM_FILE_BYTES
+    ):
         raise AIModelError("На один запрос можно добавить до 4 файлов общим размером не более 20 МБ.")
-    files.append(attachment)
+    files.extend(attachments)
 
 
 def _request_with_history(history: ResponseInputParam, content: list[ResponseInputContentParam]) -> ResponseInputParam:
@@ -489,7 +496,20 @@ class OpenAIResponsesChat(OpenAIResponsesModel, AIChatInterface):
         self._closed = False
         self._preferences = system_prompt
 
-    async def send_message(self, prompt: str, *, attachment: GeminiFile | None = None, speaker: str = "") -> str:
+    def add_files(self, attachments: Sequence[GeminiFile]) -> None:
+        if self._closed:
+            raise AIModelError("Сессия завершена. Откройте новую через /chat.")
+        super().add_files(attachments)
+
+    async def send_message(
+        self,
+        prompt: str,
+        *,
+        attachment: GeminiFile | None = None,
+        attachments: Sequence[GeminiFile] = (),
+        speaker: str = "",
+    ) -> str:
+        incoming = (attachment, *attachments) if attachment is not None else tuple(attachments)
         try:
             async with self._lock:
                 if self._closed:
@@ -498,8 +518,7 @@ class OpenAIResponsesChat(OpenAIResponsesModel, AIChatInterface):
                 if attachment is not None:
                     if any(attachment.telegram_id in ids for ids in self._attachment_ids):
                         quoted_attachment = attachment
-                    else:
-                        self.add_file(attachment)
+                self.add_files(attachments if quoted_attachment is not None else incoming)
                 user_prompt = prompt
                 if speaker:
                     user_prompt += f"\n\n[Участник текущего сообщения: {speaker}]"
@@ -523,8 +542,8 @@ class OpenAIResponsesChat(OpenAIResponsesModel, AIChatInterface):
                         del self._attachment_ids[0]
                 return answer
         finally:
-            if attachment is not None:
-                attachment.file_path.unlink(missing_ok=True)
+            for file in incoming:
+                file.file_path.unlink(missing_ok=True)
 
     def close(self) -> None:
         self._closed = True

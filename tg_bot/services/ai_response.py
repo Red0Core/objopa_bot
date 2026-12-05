@@ -22,7 +22,7 @@ def _rich_fits(text: str) -> bool:
     )
 
 
-async def _remove_placeholder(placeholder: Message | None) -> None:
+async def remove_placeholder(placeholder: Message | None) -> None:
     if placeholder is not None:
         try:
             await placeholder.delete()
@@ -54,7 +54,7 @@ async def send_ai_response(message: Message, placeholder: Message | None, respon
         except TelegramBadRequest, TelegramNotFound, NotImplementedError:
             logger.info("Rich AI response rejected; using text entities")
         else:
-            await _remove_placeholder(placeholder)
+            await remove_placeholder(placeholder)
             return
 
     # Standard Telegram messages use plain text and entities, including when a rich answer is too large.
@@ -106,4 +106,4 @@ async def _send_legacy(
                 raise
         await remember_response(previous, chunk.text)
         if index == 0:
-            await _remove_placeholder(placeholder)
+            await remove_placeholder(placeholder)
