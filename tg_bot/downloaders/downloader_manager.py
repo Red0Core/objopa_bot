@@ -3,6 +3,8 @@
 Приоритет: кастомные версии -> yt-dlp -> gallery-dl
 """
 
+from __future__ import annotations
+
 import asyncio
 import re
 import traceback
@@ -19,6 +21,8 @@ from tg_bot.utils.cookies_manager import cookies_manager
 from .patterns import INSTAGRAM_REGEX, TWITTER_REGEX
 
 if TYPE_CHECKING:
+    from tg_bot.utils.telegram_text import TelegramText
+
     from .spotify import TrackInfo
 
 
@@ -41,7 +45,7 @@ class DownloadResult:
 
     success: bool
     files: List[Path]
-    caption: Optional[str] = None
+    caption: Optional[str | TelegramText] = None
     error: Optional[str] = None
     downloader_used: Optional[DownloaderType] = None
     spotify_tracks: list["TrackInfo"] | None = None
@@ -100,7 +104,9 @@ class DownloaderManager:
                         redis = await get_redis()
                         if await redis.exists("instagram:global:cooldown"):
                             return DownloadResult(
-                                success=False, files=[], caption=None,
+                                success=False,
+                                files=[],
+                                caption=None,
                                 error="Instagram: временное ограничение запросов (cooldown).",
                                 downloader_used=None,
                             )
@@ -118,7 +124,9 @@ class DownloaderManager:
                     except NativeRateLimited:
                         await mark_native_rate_limited()
                         return DownloadResult(
-                            success=False, files=[], caption=None,
+                            success=False,
+                            files=[],
+                            caption=None,
                             error="Instagram: HTTP 429 — запросы временно приостановлены.",
                             downloader_used=None,
                         )

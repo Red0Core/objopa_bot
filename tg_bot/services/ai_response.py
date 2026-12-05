@@ -6,7 +6,7 @@ from aiogram.types import InputRichMessage, Message
 from core.logger import logger
 from tg_bot.services.message_context import remember_response
 from tg_bot.utils.telegram_math import format_telegram_math
-from tg_bot.utils.text_split import get_gpt_formatted_chunks
+from tg_bot.utils.telegram_text import TelegramText, markdown_chunks, split_text
 
 RICH_MAX_CHARS = 32768
 
@@ -52,18 +52,15 @@ async def send_ai_response(message: Message, placeholder: Message | None, respon
             sent = await message.answer_rich(rich, reply_parameters=message.as_reply_parameters())
             await remember_response(sent, response_text)
         except TelegramBadRequest, TelegramNotFound, NotImplementedError:
-            logger.info("Rich AI response rejected; using MarkdownV2 fallback")
+            logger.info("Rich AI response rejected; using text entities")
         else:
             await _remove_placeholder(placeholder)
             return
 
-    # Long/block-heavy content uses the established safe legacy splitter.
+    # Standard Telegram messages use plain text and entities, including when a rich answer is too large.
     legacy_markdown = format_telegram_math(response_text, rich=False)
-    chunks = get_gpt_formatted_chunks(legacy_markdown, latex_escape=False)
-    if not chunks:
-        await _send_legacy(message, placeholder, response_text, plain=True)
-    else:
-        await _send_legacy(message, placeholder, response_text, chunks=chunks)
+    chunks = markdown_chunks(legacy_markdown, latex_escape=False)
+    await _send_legacy(message, placeholder, response_text, chunks=chunks or None)
 
 
 async def _send_legacy(
@@ -71,44 +68,42 @@ async def _send_legacy(
     placeholder: Message | None,
     original: str,
     *,
-    chunks: list[str] | None = None,
-    plain: bool = False,
+    chunks: list[TelegramText] | None = None,
 ) -> None:
-    # 2000 Unicode code points fit the ordinary 4096 UTF-16-unit limit, including emoji.
+    formatted = chunks is not None
     if chunks is None:
-        chunks = [original[i : i + 2000] for i in range(0, len(original), 2000)]
+        chunks = split_text(TelegramText(original), first_limit=2000, rest_limit=2000)
     previous = message
     for index, chunk in enumerate(chunks):
-        mode = None if plain else "MarkdownV2"
         try:
             if index == 0 and placeholder is not None:
                 try:
-                    await placeholder.edit_text(chunk, parse_mode=mode)
+                    await placeholder.edit_text(**chunk.message_args())
                     previous = placeholder
-                    await remember_response(placeholder, chunk)
+                    await remember_response(placeholder, chunk.text)
                     continue
                 except TelegramBadRequest as exc:
                     reason = exc.message.lower()
                     if "message is not modified" in reason:
                         previous = placeholder
-                        await remember_response(placeholder, chunk)
+                        await remember_response(placeholder, chunk.text)
                         continue
                     if "message to edit not found" not in reason and "message can't be edited" not in reason:
                         raise
-            previous = await previous.reply(chunk, parse_mode=mode)
+            previous = await previous.reply(**chunk.message_args())
         except TelegramBadRequest as exc:
             reason = exc.message.lower()
-            if not plain and ("parse" in reason or "entity" in reason or "too long" in reason):
+            if formatted and ("parse" in reason or "entity" in reason or "too long" in reason):
                 if index == 0:
                     # Nothing has been delivered: preserve the original Markdown literally.
-                    await _send_legacy(message, placeholder, original, plain=True)
+                    await _send_legacy(message, placeholder, original)
                     return
-                for start in range(0, len(chunk), 2000):
-                    previous = await previous.reply(chunk[start : start + 2000], parse_mode=None)
-                    await remember_response(previous, chunk[start : start + 2000])
+                for part in split_text(TelegramText(chunk.text), first_limit=2000, rest_limit=2000):
+                    previous = await previous.reply(**part.message_args())
+                    await remember_response(previous, part.text)
                 continue
             else:
                 raise
-        await remember_response(previous, chunk)
+        await remember_response(previous, chunk.text)
         if index == 0:
             await _remove_placeholder(placeholder)

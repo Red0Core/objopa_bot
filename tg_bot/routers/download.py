@@ -1,6 +1,5 @@
 import traceback
 
-import telegramify_markdown
 from aiogram import Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import FSInputFile, Message
@@ -16,6 +15,7 @@ from tg_bot.downloaders import (
 )
 from tg_bot.utils.cookies_manager import cookies_manager
 from tg_bot.utils.media_sender import media_sender
+from tg_bot.utils.telegram_text import TelegramText, edit_markdown, send_markdown
 
 router = Router()
 
@@ -45,20 +45,14 @@ async def process_instagram(message: Message, url: str) -> bool:
 @router.message(Command("insta"))
 async def instagram_handler(message: Message, command: CommandObject):
     if not command.args:
-        await message.answer(
-            telegramify_markdown.markdownify("❌ Ты не указал ссылку! Используй: `/insta <ссылка>`"),
-            parse_mode="MarkdownV2",
-        )
+        await send_markdown(message.answer, "❌ Ты не указал ссылку! Используй: `/insta <ссылка>`")
         return
 
     url = command.args.strip().strip("<>")
     url = url.split()[0] if url else url
 
     if not INSTAGRAM_REGEX.search(url):
-        await message.answer(
-            telegramify_markdown.markdownify("❌ Это не похоже на ссылку Instagram. Попробуй еще раз."),
-            parse_mode="MarkdownV2",
-        )
+        await send_markdown(message.answer, "❌ Это не похоже на ссылку Instagram. Попробуй еще раз.")
         return
 
     await process_instagram(message, url)
@@ -67,10 +61,7 @@ async def instagram_handler(message: Message, command: CommandObject):
 @router.message(Command("d"))
 async def universal_download_handler(message: Message, command: CommandObject):
     if not command.args:
-        await message.answer(
-            telegramify_markdown.markdownify("❌ Ты не указал ссылку! Используй: `/d <ссылка>`"),
-            parse_mode="MarkdownV2",
-        )
+        await send_markdown(message.answer, "❌ Ты не указал ссылку! Используй: `/d <ссылка>`")
         return
 
     url = command.args.strip().strip("<>")
@@ -91,10 +82,7 @@ async def universal_download_handler(message: Message, command: CommandObject):
         result = await downloader_manager.download_media(url)
 
         if not result.success:
-            await status_message.edit_text(
-                telegramify_markdown.markdownify(result.error) if result.error else "❌ Не удалось скачать медиа.",
-                parse_mode="MarkdownV2",
-            )
+            await edit_markdown(status_message, result.error if result.error else "❌ Не удалось скачать медиа.")
             return
 
         # Обрабатываем скачанные файлы
@@ -121,14 +109,12 @@ async def universal_download_handler(message: Message, command: CommandObject):
 async def download_handler(message: Message, command: CommandObject):
     """Тестирует систему скачивания с диагностикой."""
     if not command.args:
-        await message.reply(
-            telegramify_markdown.markdownify(
-                "🔧 **Тест системы скачивания**\n\n"
-                "Использование: `/d_test <ссылка>`\n\n"
-                "Команда протестирует все доступные методы скачивания "
-                "и покажет подробную диагностику работы системы."
-            ),
-            parse_mode="MarkdownV2",
+        await send_markdown(
+            message.reply,
+            "🔧 **Тест системы скачивания**\n\n"
+            "Использование: `/d_test <ссылка>`\n\n"
+            "Команда протестирует все доступные методы скачивания "
+            "и покажет подробную диагностику работы системы.",
         )
         return
 
@@ -167,14 +153,15 @@ async def download_handler(message: Message, command: CommandObject):
                     report += f"• `{file_path.name}` ({file_size:.2f} MB)\n"
 
             if result.caption:
-                caption_preview = result.caption[:100] + "..." if len(result.caption) > 100 else result.caption
+                caption = result.caption.text if isinstance(result.caption, TelegramText) else result.caption
+                caption_preview = caption[:100] + "..." if len(caption) > 100 else caption
                 report += f"📝 **Подпись:** `{caption_preview}`\n"
         else:
             report += "❌ **Результат:** Неудача\n"
             if result.error:
                 report += f"🚫 **Ошибка:** `{result.error}`\n"
 
-        await status_message.edit_text(telegramify_markdown.markdownify(report), parse_mode="MarkdownV2")
+        await edit_markdown(status_message, report)
 
         # Если есть файлы, показываем первый как пример
         if result.success and result.files:
@@ -265,7 +252,7 @@ async def downloader_status_handler(message: Message):
         else:
             status_report += "\n📁 **Папка загрузок:** ❌ Не найдена\n"
 
-        await message.reply(telegramify_markdown.markdownify(status_report), parse_mode="MarkdownV2")
+        await send_markdown(message.reply, status_report)
 
     except Exception as e:
         logger.error(f"Error checking downloader status: {e}")
@@ -276,10 +263,7 @@ async def downloader_status_handler(message: Message):
 async def download_with_cookies_handler(message: Message, command: CommandObject):
     """Скачивает медиа с приоритетом cookies (/d_cookies <url>)."""
     if not command.args:
-        await message.answer(
-            telegramify_markdown.markdownify("❌ Укажи ссылку! Используй: `/d_cookies <url>`"),
-            parse_mode="MarkdownV2",
-        )
+        await send_markdown(message.answer, "❌ Укажи ссылку! Используй: `/d_cookies <url>`")
         return
 
     url = command.args.strip()
@@ -312,43 +296,34 @@ async def set_twitter_cookies_only_admin_acc(message: Message, command: CommandO
         or not message.from_user.id
         or (message.from_user.id not in COOKIES_ALLOW_USERS_ID and message.chat.type != "private")
     ):
-        await message.answer(telegramify_markdown.markdownify("❌ ЗАПРЕЩЕНО ВАМ!!!"), parse_mode="MarkdownV2")
+        await send_markdown(message.answer, "❌ ЗАПРЕЩЕНО ВАМ!!!")
         return
     redis: Redis = await get_redis()
     if not command.args or " " not in command.args:
-        await message.answer(
-            telegramify_markdown.markdownify("❌ Ты не указал токены! Используй: `/set_twitter <auth_token> <ct0>`"),
-            parse_mode="MarkdownV2",
-        )
+        await send_markdown(message.answer, "❌ Ты не указал токены! Используй: `/set_twitter <auth_token> <ct0>`")
         return
     data = command.args.split(" ")
     await redis.mset({"twitter_auth_token": data[0], "twitter_ct0": data[1]})
-    await message.answer(telegramify_markdown.markdownify("✅ Токены Twitter установлены!"), parse_mode="MarkdownV2")
+    await send_markdown(message.answer, "✅ Токены Twitter установлены!")
 
 
 @router.message(Command("set_cookies"))
 async def set_cookies_handler(message: Message):
     """Устанавливает cookies файл для сайта (только MAIN_ACC)."""
     if message.from_user.id not in COOKIES_ALLOW_USERS_ID:
-        await message.answer(telegramify_markdown.markdownify("❌ ЗАПРЕЩЕНО ВАМ!!!"), parse_mode="MarkdownV2")
+        await send_markdown(message.answer, "❌ ЗАПРЕЩЕНО ВАМ!!!")
         return
 
     if not message.document:
-        await message.answer(
-            telegramify_markdown.markdownify(
-                "❌ Прикрепи файл cookies (в формате Netscape, как из --cookies-from-browser)!"
-            ),
-            parse_mode="MarkdownV2",
+        await send_markdown(
+            message.answer, "❌ Прикрепи файл cookies (в формате Netscape, как из --cookies-from-browser)!"
         )
         return
 
     # Скачиваем файл
     file = await message.bot.get_file(message.document.file_id)
     if not file.file_path:
-        await message.answer(
-            telegramify_markdown.markdownify("❌ Не удалось получить файл!"),
-            parse_mode="MarkdownV2",
-        )
+        await send_markdown(message.answer, "❌ Не удалось получить файл!")
         return
 
     try:
@@ -365,11 +340,9 @@ async def set_cookies_handler(message: Message):
         site_name = cookies_manager.extract_site_from_cookies_file(temp_file)
 
         if not site_name:
-            await message.answer(
-                telegramify_markdown.markdownify(
-                    "❌ Не удалось определить сайт из файла! Убедись, что это валидный файл cookies в формате Netscape."
-                ),
-                parse_mode="MarkdownV2",
+            await send_markdown(
+                message.answer,
+                "❌ Не удалось определить сайт из файла! Убедись, что это валидный файл cookies в формате Netscape.",
             )
             temp_file.unlink(missing_ok=True)
             return
@@ -378,71 +351,56 @@ async def set_cookies_handler(message: Message):
         success = await cookies_manager.save_cookies(site_name, temp_file)
 
         if success:
-            await message.answer(
-                telegramify_markdown.markdownify(f"✅ Cookies для **{site_name}** успешно установлены на 30 дней!"),
-                parse_mode="MarkdownV2",
-            )
+            await send_markdown(message.answer, f"✅ Cookies для **{site_name}** успешно установлены на 30 дней!")
         else:
-            await message.answer(
-                telegramify_markdown.markdownify("❌ Не удалось сохранить cookies!"),
-                parse_mode="MarkdownV2",
-            )
+            await send_markdown(message.answer, "❌ Не удалось сохранить cookies!")
 
         # Удаляем временный файл
         temp_file.unlink(missing_ok=True)
 
     except Exception as e:
         logger.error(f"Error setting cookies: {e}")
-        await message.answer(telegramify_markdown.markdownify(f"❌ Ошибка: {str(e)}"), parse_mode="MarkdownV2")
+        await send_markdown(message.answer, f"❌ Ошибка: {str(e)}")
 
 
 @router.message(Command("list_cookies"))
 async def list_cookies_handler(message: Message):
     """Показывает доступные cookies (только MAIN_ACC)."""
     if message.from_user.id not in COOKIES_ALLOW_USERS_ID:
-        await message.answer(telegramify_markdown.markdownify("❌ ЗАПРЕЩЕНО ВАМ!!!"), parse_mode="MarkdownV2")
+        await send_markdown(message.answer, "❌ ЗАПРЕЩЕНО ВАМ!!!")
         return
 
     cookies = await cookies_manager.list_available_cookies()
 
     if not cookies:
-        await message.answer(telegramify_markdown.markdownify("❌ Нет доступных cookies!"), parse_mode="MarkdownV2")
+        await send_markdown(message.answer, "❌ Нет доступных cookies!")
         return
 
     lines = ["*📋 Доступные cookies:*\n"]
     for site_name, timestamp in cookies.items():
         lines.append(f"• **{site_name}**: {timestamp}")
 
-    await message.answer(telegramify_markdown.markdownify("\n".join(lines)), parse_mode="MarkdownV2")
+    await send_markdown(message.answer, "\n".join(lines))
 
 
 @router.message(Command("delete_cookies"))
 async def delete_cookies_handler(message: Message, command: CommandObject):
     """Удаляет cookies для сайта (только MAIN_ACC)."""
     if message.from_user.id not in COOKIES_ALLOW_USERS_ID:
-        await message.answer(telegramify_markdown.markdownify("❌ ЗАПРЕЩЕНО ВАМ!!!"), parse_mode="MarkdownV2")
+        await send_markdown(message.answer, "❌ ЗАПРЕЩЕНО ВАМ!!!")
         return
 
     if not command.args:
-        await message.answer(
-            telegramify_markdown.markdownify("❌ Укажи имя сайта! Используй: `/delete_cookies <site_name>`"),
-            parse_mode="MarkdownV2",
-        )
+        await send_markdown(message.answer, "❌ Укажи имя сайта! Используй: `/delete_cookies <site_name>`")
         return
 
     site_name = command.args.strip().lower()
     success = await cookies_manager.delete_cookies(site_name)
 
     if success:
-        await message.answer(
-            telegramify_markdown.markdownify(f"✅ Cookies для **{site_name}** удалены!"),
-            parse_mode="MarkdownV2",
-        )
+        await send_markdown(message.answer, f"✅ Cookies для **{site_name}** удалены!")
     else:
-        await message.answer(
-            telegramify_markdown.markdownify("❌ Не удалось удалить cookies!"),
-            parse_mode="MarkdownV2",
-        )
+        await send_markdown(message.answer, "❌ Не удалось удалить cookies!")
 
 
 # The native Android Bearer is separate from Chrome/WebView cookies.
@@ -483,7 +441,7 @@ async def set_instagram_native_bearer(message: Message, command: CommandObject):
             if len(content) > 8192:
                 raise ValueError("file too large")
             raw = content.decode("utf-8-sig").strip()
-        except (UnicodeDecodeError, ValueError):
+        except UnicodeDecodeError, ValueError:
             await message.answer("❌ Не удалось прочитать токен из .txt.")
             return
         except Exception:
@@ -527,7 +485,8 @@ async def instagram_native_bearer_status(message: Message):
     found = await get_native_bearer()
     await message.answer(
         "✅ Native Bearer присутствует в Redis (валидность не проверялась)."
-        if found else "⚠️ Native Bearer отсутствует или Redis недоступен."
+        if found
+        else "⚠️ Native Bearer отсутствует или Redis недоступен."
     )
 
 
