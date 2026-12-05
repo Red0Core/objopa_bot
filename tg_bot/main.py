@@ -9,7 +9,8 @@ os.environ.setdefault("MKL_NUM_THREADS", "1")
 os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
 
 import asyncio
-import platform
+import sys
+from collections.abc import Callable
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
@@ -59,19 +60,17 @@ async def main():
         trim_memory()
 
 
-if __name__ == "__main__":
-    if platform.system() == "Windows":
-        # The default Windows event loop supports async FFmpeg/FFprobe subprocesses.
-        asyncio.run(main())
-    elif platform.system() == "Linux":
-        try:
-            import uvloop  # type: ignore[import]
+def get_platform_loop_factory() -> Callable[[], asyncio.AbstractEventLoop]:
+    """Choose the event loop used for polling and media subprocesses."""
+    if sys.platform == "win32":
+        return asyncio.ProactorEventLoop
 
-            logger.info("Используется uvloop для Linux.")
-            uvloop.run(main())
-        except ImportError:
-            logger.warning("uvloop не установлен, используется стандартный asyncio.")
-            asyncio.run(main())
-    else:
-        logger.info("Используется стандартный asyncio.")
-        asyncio.run(main())
+    try:
+        import uvloop
+    except ImportError:
+        return asyncio.SelectorEventLoop
+    return uvloop.new_event_loop
+
+
+if __name__ == "__main__":
+    asyncio.run(main(), loop_factory=get_platform_loop_factory())

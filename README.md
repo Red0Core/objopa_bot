@@ -1,6 +1,6 @@
 # Objopa Bot 🤖
 
-![Python Version](https://img.shields.io/badge/python-3.13.5-blue)
+![Python Version](https://img.shields.io/badge/python-3.14-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Redis](https://img.shields.io/badge/redis-supported-red)
 
@@ -37,7 +37,7 @@
 ## 🚀 Быстрый старт
 
 ### Требования:
-- Python 3.13.5
+- Python 3.14+
 - [uv](https://github.com/astral-sh/uv)
 - [Redis](https://redis.io/)
 - [Make](https://www.gnu.org/software/make/)
