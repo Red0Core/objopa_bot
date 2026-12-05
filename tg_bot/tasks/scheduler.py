@@ -41,16 +41,22 @@ async def run_daily_schedule(bot: Bot, tasks: tuple[DailyTask, ...]) -> None:
     running: dict[DailyTask, asyncio.Task[None]] = {}
     try:
         while True:
-            delay = (min(next_runs.values()) - datetime.now()).total_seconds()
-            await asyncio.sleep(max(0, delay))
+            wake_at = min(next_runs.values())
+            expected = ", ".join(task.run.__name__ for task, planned in next_runs.items() if planned == wake_at)
+            logger.info("Daily scheduler waits until {:%Y-%m-%d %H:%M:%S} (local time): {}", wake_at, expected)
+            await asyncio.sleep(max(0, (wake_at - datetime.now()).total_seconds()))
+
             now = datetime.now()
-            for task, planned in next_runs.items():
-                if planned > now:
-                    continue
+            due = [task for task, planned in next_runs.items() if planned <= now]
+            for task in due:
                 next_runs[task] = _next_run(now, task.at)
-                previous = running.get(task)
-                if previous is None or previous.done():
-                    running[task] = asyncio.create_task(run_task(bot, task.run), name=task.run.__name__)
+                previous_run = running.get(task)
+                name = task.run.__name__
+                if previous_run is not None and not previous_run.done():
+                    logger.info("Daily task is still running: {}", name)
+                    continue
+                logger.info("Starting daily task: {}", name)
+                running[task] = asyncio.create_task(run_task(bot, task.run), name=name)
     finally:
         for task in running.values():
             task.cancel()
