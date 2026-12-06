@@ -1,7 +1,5 @@
 """Focused static regression tests for PR17 lazy-loading architecture."""
 
-from __future__ import annotations
-
 import ast
 from pathlib import Path
 

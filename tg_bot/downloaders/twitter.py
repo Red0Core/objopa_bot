@@ -5,7 +5,6 @@ import random
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Tuple
 
 from curl_cffi.requests import AsyncSession
 from redis.asyncio import Redis
@@ -187,14 +186,15 @@ class TwitterGQLResolver:
         Returns:
             tuple: (query_id, feature_switches_list, field_toggles_list)
         """
+        operation = rf'operationName:"{re.escape(op_name)}"'
         qid = None
-        m = re.search(r'queryId:"(?P<id>[^"]+)",operationName:"%s"' % re.escape(op_name), js)
+        m = re.search(r'queryId:"(?P<id>[^"]+)",' + operation, js)
         if m:
             qid = m.group("id")
 
         fs = []
         mfs = re.search(
-            r'operationName:"%s".{0,500}?metadata:\{[^}]*featureSwitches:\[(?P<list>[^\]]*)\]' % re.escape(op_name),
+            operation + r".{0,500}?metadata:\{[^}]*featureSwitches:\[(?P<list>[^\]]*)\]",
             js,
             flags=re.DOTALL,
         )
@@ -203,7 +203,7 @@ class TwitterGQLResolver:
 
         ft = []
         mft = re.search(
-            r'operationName:"%s".{0,500}?metadata:\{[^}]*fieldToggles:\[(?P<list>[^\]]*)\]' % re.escape(op_name),
+            operation + r".{0,500}?metadata:\{[^}]*fieldToggles:\[(?P<list>[^\]]*)\]",
             js,
             flags=re.DOTALL,
         )
@@ -403,7 +403,7 @@ async def ensure_tokens() -> None:
 
 async def download_twitter_media(
     url: str, download_path: Path = DOWNLOADS_DIR
-) -> Tuple[List[Path], List[Path], TelegramText | None, str | None]:
+) -> tuple[list[Path], list[Path], TelegramText | None, str | None]:
     """Download images and videos from a tweet via GraphQL.
 
     Args:

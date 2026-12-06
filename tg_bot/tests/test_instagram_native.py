@@ -4,8 +4,6 @@ The original Web downloader stays untouched. Fixtures intentionally contain
 no Bearer tokens, usernames or real CDN URLs from personal HAR captures.
 """
 
-from __future__ import annotations
-
 import asyncio
 import importlib.util
 import sys

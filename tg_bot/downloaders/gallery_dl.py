@@ -5,7 +5,6 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Tuple
 
 from core.config import DOWNLOADS_DIR
 from core.logger import logger
@@ -31,11 +30,11 @@ def _run_gallery_dl(cmd: list[str]) -> subprocess.CompletedProcess[str]:
 
 async def download_with_gallery_dl(
     url: str, download_path: Path = DOWNLOADS_DIR, use_cookies: bool = False
-) -> Tuple[List[Path], str | None, str | None]:
+) -> tuple[list[Path], str | None, str | None]:
     """Download media using gallery-dl in a child process and return file paths."""
     download_path.mkdir(exist_ok=True)
 
-    files: List[Path] = []
+    files: list[Path] = []
     title: str | None = None
     error: str | None = None
     cookies_path: Path | None = None

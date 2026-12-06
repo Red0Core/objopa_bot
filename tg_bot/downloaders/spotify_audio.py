@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 _MAX_AUDIO_BYTES = min(MAX_MEDIA_BYTES, 50_000_000)
 
 
-def prepare_spotify_audio(tracks: list["TrackInfo"]) -> None:
+def prepare_spotify_audio(tracks: list[TrackInfo]) -> None:
     cover = next((track.local_cover_path for track in tracks if track.local_cover_path), None)
     thumbnail = None
     if cover and cover.stat().st_size < 200_000:
@@ -26,7 +26,7 @@ def prepare_spotify_audio(tracks: list["TrackInfo"]) -> None:
         track.local_cover_path = thumbnail
 
 
-def _prepare_track(track: "TrackInfo", cover: Path | None) -> None:
+def _prepare_track(track: TrackInfo, cover: Path | None) -> None:
     source = track.local_path
     target = source if source.suffix.lower() in (".mp3", ".m4a") else source.with_suffix(".mp3")
     partial = target.with_suffix(f"{target.suffix}.part")
@@ -47,7 +47,7 @@ def _prepare_track(track: "TrackInfo", cover: Path | None) -> None:
         partial.unlink(missing_ok=True)
 
 
-def _write_audio(track: "TrackInfo", target: Path, partial: Path, cover: Path | None) -> None:
+def _write_audio(track: TrackInfo, target: Path, partial: Path, cover: Path | None) -> None:
     source = track.local_path
     args = ["-protocol_whitelist", "file", "-threads", "1", "-i", str(source)]
     if cover:

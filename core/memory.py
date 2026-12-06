@@ -1,19 +1,14 @@
 """RAM hygiene for long-running bot/backend processes."""
 
-from __future__ import annotations
-
 import asyncio
 import gc
 import os
 from collections import OrderedDict
+from collections.abc import Hashable, Mapping
 from pathlib import Path
-from typing import Generic, Hashable, Mapping, TypeVar
 
 from core.ffmpeg_cap import ffmpeg_memory_mb
 from core.logger import logger
-
-K = TypeVar("K", bound=Hashable)
-V = TypeVar("V")
 
 MAX_CONCURRENT_DOWNLOADS = max(1, int(os.getenv("MAX_CONCURRENT_DOWNLOADS", "1")))
 MEMORY_TRIM_INTERVAL_SEC = max(60, int(os.getenv("MEMORY_TRIM_INTERVAL_SEC", "180")))
@@ -35,7 +30,7 @@ class MediaTooLargeError(Exception):
         self.size = size
 
 
-class LRUCache(Generic[K, V]):
+class LRUCache[K: Hashable, V]:
     """Tiny in-process LRU so metadata caches cannot grow without bound."""
 
     def __init__(self, maxsize: int = 32):

@@ -12,7 +12,7 @@ class MessageQueue:
         if cls._instance is None:
             if bot is None:
                 raise ValueError("Bot instance must be provided on the first initialization.")
-            cls._instance = super(MessageQueue, cls).__new__(cls)
+            cls._instance = super().__new__(cls)
             cls._instance._init(bot, rate_limit, time_window)
         elif bot is not None and bot != cls._instance._bot:
             raise RuntimeError("MessageQueue is already initialized with a different Bot instance.")

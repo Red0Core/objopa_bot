@@ -1,6 +1,6 @@
 # core/locks.py
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
 
 from redis.asyncio import Redis
 from redis.asyncio.lock import Lock
@@ -21,7 +21,7 @@ class LockAcquireError(Exception):
 
 
 @asynccontextmanager
-async def lock_hailuo() -> AsyncIterator[Lock]:
+async def lock_hailuo() -> AsyncGenerator[Lock]:
     """
     Асинхронный контекст‑менеджер для распределённого лока.
     Пример:

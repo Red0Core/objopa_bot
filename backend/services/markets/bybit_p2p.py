@@ -1,5 +1,5 @@
 import traceback
-from typing import Any, List, TypedDict
+from typing import Any, TypedDict
 
 from curl_cffi import AsyncSession
 
@@ -12,13 +12,13 @@ class BybitP2PItem(TypedDict):
     price: str
     finishNum: int
     nickName: str
-    authTag: List[str]
+    authTag: list[str]
     lastQuantity: str
-    payments: List[int]  # Looks like these are numeric IDs as strings
+    payments: list[int]  # Looks like these are numeric IDs as strings
 
 
 class BybitP2PResult(TypedDict):
-    items: List[BybitP2PItem]
+    items: list[BybitP2PItem]
 
 
 class BybitP2PResponse(TypedDict):

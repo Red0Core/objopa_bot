@@ -2,7 +2,7 @@
 
 import asyncio
 from datetime import datetime, timedelta
-from typing import Dict, Optional, cast
+from typing import cast
 
 from core.logger import logger
 from core.memory import GPT_SESSION_TIMEOUT_SEC, MAX_GPT_SESSIONS, trim_memory
@@ -12,8 +12,8 @@ from .gpt import AIChatInterface
 
 class ChatSessionManager:
     _instance = None
-    _sessions: Dict[int, Dict[str, AIChatInterface | datetime]] = {}
-    _last_activity: Dict[int, datetime] = {}
+    _sessions: dict[int, dict[str, AIChatInterface | datetime]] = {}
+    _last_activity: dict[int, datetime] = {}
     _lock: asyncio.Lock = asyncio.Lock()
 
     CLEANUP_INTERVAL = 60 * 5
@@ -21,13 +21,13 @@ class ChatSessionManager:
 
     def __new__(cls):
         if cls._instance is None:
-            cls._instance = super(ChatSessionManager, cls).__new__(cls)
+            cls._instance = super().__new__(cls)
             cls._instance._init()
         return cls._instance
 
     def _init(self):
-        self._sessions: Dict[int, Dict[str, AIChatInterface | datetime]] = {}
-        self._last_activity: Dict[int, datetime] = {}
+        self._sessions: dict[int, dict[str, AIChatInterface | datetime]] = {}
+        self._last_activity: dict[int, datetime] = {}
         if not hasattr(self, "_cleanup_task") or self._cleanup_task.done():
             self._cleanup_task = asyncio.create_task(self._cleanup_sessions_loop())
             logger.info("Chat session cleanup task started.")
@@ -59,7 +59,7 @@ class ChatSessionManager:
         else:
             logger.warning(f"Попытка удаления несуществующей сессии: {chat_id}")
 
-    async def get_chat(self, chat_id: int) -> Optional[AIChatInterface]:
+    async def get_chat(self, chat_id: int) -> AIChatInterface | None:
         async with self._lock:
             session_data = self._sessions.get(chat_id)
             if session_data:

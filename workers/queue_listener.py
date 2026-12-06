@@ -9,7 +9,8 @@ os.environ.setdefault("PYTHONMALLOC", "malloc")
 os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
-from datetime import datetime, timedelta, timezone
+import builtins
+from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from typing import Any
 
@@ -79,7 +80,7 @@ class QueueListener:
                 _, task_data = task_json
                 try:
                     task = json.loads(task_data)
-                    if datetime.now(timezone.utc) - datetime.fromisoformat(task["created_at"]) > timedelta(hours=3):
+                    if datetime.now(UTC) - datetime.fromisoformat(task["created_at"]) > timedelta(hours=3):
                         logger.info(f"Задача {task['task_id']} устарела (> 3 часа). Пропускаю.")
                         continue
                     await send_notification(
@@ -134,7 +135,7 @@ class QueueListener:
             async with asyncio.timeout(10):
                 await send_notification(f"Воркер остановлен сигналом {sig.name} у {WHO_LAUNCHED_WORKER}", CHAT_ID)
             logger.info("Уведомление об остановке отправлено.")
-        except asyncio.TimeoutError:
+        except builtins.TimeoutError:
             logger.error("Не удалось отправить уведомление об остановке (таймаут).")
         except Exception as notify_err:
             logger.error(f"Не удалось отправить уведомление об остановке: {notify_err}")
