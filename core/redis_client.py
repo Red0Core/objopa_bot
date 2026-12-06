@@ -1,5 +1,3 @@
-from typing import Optional
-
 from redis.asyncio import Redis
 from redis.asyncio.retry import Retry
 from redis.backoff import ExponentialBackoff
@@ -9,7 +7,7 @@ from core.config import REDIS_HOST, REDIS_PASSWORD, REDIS_PORT, REDIS_SSL
 from core.logger import logger
 from core.memory import REDIS_MAX_CONNECTIONS
 
-_redis: Optional[Redis] = None
+_redis: Redis | None = None
 
 
 def _make_redis() -> Redis:

@@ -50,10 +50,11 @@ line-length = 120
 target-version = "py314"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B"]
+select = ["E", "F", "I", "B", "UP"]
 ignore = ["E501"]  # Разрешаем строки > 100 символов
 
 [tool.pyright]
+pythonVersion = "3.14"
 typeCheckingMode = "standard"
 useLibraryCodeForTypes = true
 reportMissingTypeStubs = false

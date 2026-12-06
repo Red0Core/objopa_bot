@@ -4,12 +4,10 @@ Existing public methods/Redis keys retained for yt-dlp, gallery-dl and Telegram 
 Redis is an external TLS/password-protected service configured by core.redis_client.
 """
 
-from __future__ import annotations
-
 import os
 import re
 import tempfile
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urlparse
@@ -87,7 +85,7 @@ class CookiesManager:
             redis = await get_redis()
             ttl = int(timedelta(days=CookiesManager.COOKIES_EXPIRE_DAYS).total_seconds())
             await redis.setex(key, ttl, content)
-            await redis.setex(f"{key}:timestamp", ttl, datetime.now(timezone.utc).isoformat())
+            await redis.setex(f"{key}:timestamp", ttl, datetime.now(UTC).isoformat())
             await redis.delete(f"{key}:cooldown")
             logger.info("Saved cookies for slot {}", site_name)
             return True
@@ -247,7 +245,7 @@ class CookiesManager:
                     pipe.expire(key, ttl)
                 else:
                     pipe.setex(key, ttl, body)
-                pipe.setex(f"{key}:timestamp", ttl, datetime.now(timezone.utc).isoformat())
+                pipe.setex(f"{key}:timestamp", ttl, datetime.now(UTC).isoformat())
                 await pipe.execute()
             return True
         except Exception as exc:

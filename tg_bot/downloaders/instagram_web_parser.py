@@ -5,8 +5,6 @@ so DownloaderManager's existing file collector and Telegram media sender continu
 Instagram's undocumented endpoints can change; authentication is never guaranteed.
 """
 
-from __future__ import annotations
-
 import asyncio
 import html
 import json

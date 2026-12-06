@@ -43,10 +43,8 @@ async def poll_image_selection(bot: Bot):
                     "relative_paths"
                 ]  # Может быть список ссылок на изображения или файлы
 
-                if len(f"select_image:{task_id}:1".encode("utf-8")) > 64:
-                    logger.warning(
-                        f"Callback data слишком длинная: {len(f'select_image:{task_id}:1'.encode('utf-8'))} байт"
-                    )
+                if len(f"select_image:{task_id}:1".encode()) > 64:
+                    logger.warning(f"Callback data слишком длинная: {len(f'select_image:{task_id}:1'.encode())} байт")
                     # Возможно, используйте более короткий task_id
 
                 # Создаём ряды кнопок для 4 изображений + 1 кнопка пересоздания

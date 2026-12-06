@@ -1,7 +1,7 @@
 import json
 import uuid
-from datetime import datetime, timezone
-from typing import Any, List
+from datetime import UTC, datetime
+from typing import Any
 
 from aiogram import F, Router
 from aiogram.enums.parse_mode import ParseMode
@@ -230,7 +230,7 @@ async def handle_start_generation(message: Message):
     await start_video_generation(message, img_prompts, anim_prompts)
 
 
-async def start_video_generation(message: Message, img_prompts: List[str], anim_prompts: List[str]):
+async def start_video_generation(message: Message, img_prompts: list[str], anim_prompts: list[str]):
     """
     Запускает процесс генерации видео.
 
@@ -385,9 +385,9 @@ async def handle_pipeline_button(callback_query: CallbackQuery):
 
     curr_date = callback_query.message.date
     if not isinstance(curr_date, datetime):
-        curr_date = datetime.now(timezone.utc)
+        curr_date = datetime.now(UTC)
     else:
-        curr_date = curr_date.replace(tzinfo=timezone.utc)  # Ensure it's timezone-aware
+        curr_date = curr_date.replace(tzinfo=UTC)  # Ensure it's timezone-aware
 
     try:
         task_id = await enqueue_pipeline_task(

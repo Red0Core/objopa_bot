@@ -41,7 +41,7 @@ WHITELIST_PATH = STORAGE_DIR / "whitelist_gpt.json"
 
 def load_whitelist(file_path=WHITELIST_PATH):
     try:
-        with open(file_path, "r") as file:
+        with open(file_path) as file:
             return ujson.load(file)
     except FileNotFoundError:
         return {}

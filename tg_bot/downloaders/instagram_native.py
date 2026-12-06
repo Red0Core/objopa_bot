@@ -5,8 +5,6 @@ Only observed, VPS-tested GET endpoints are used.  No credentials are logged.
 The existing InstagramWebDownloader handles CDN safety, size limits, and files.
 """
 
-from __future__ import annotations
-
 import json
 import re
 from typing import Any
@@ -191,7 +189,7 @@ class NativeInstagramClient:
             raise
         except ValueError, TypeError, UnicodeDecodeError:
             raise NativeInstagramError("Invalid Instagram JSON response") from None
-        except Exception as exc:
+        except Exception:
             # Do not log the exception: transports can include request headers/Authorization.
             raise NativeInstagramError("Instagram native transport failure") from None
 

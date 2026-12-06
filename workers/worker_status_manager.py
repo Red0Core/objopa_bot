@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from core.logger import logger
@@ -32,7 +32,7 @@ class WorkerStatusManager:
         redis = await get_redis()
         worker_state_key = f"worker_state:{self._worker_id}"
         await redis.hset(worker_state_key, f"{pipeline_type}_phase", phase_status)  # type: ignore
-        await redis.hset(worker_state_key, "last_status_update", datetime.now(timezone.utc).isoformat())  # type: ignore
+        await redis.hset(worker_state_key, "last_status_update", datetime.now(UTC).isoformat())  # type: ignore
         logger.info(f"Worker {self._worker_id} {pipeline_type} phase status set to {phase_status}.")
 
     async def get_worker_phase_status(self, pipeline_type: str) -> str | None:

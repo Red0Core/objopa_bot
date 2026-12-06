@@ -32,7 +32,7 @@ class MediaSender:
         files: list[Path],
         caption: str | TelegramText | None = None,
         *,
-        spotify_tracks: list["TrackInfo"] | None = None,
+        spotify_tracks: list[TrackInfo] | None = None,
         **_: object,
     ) -> bool:
         caption = caption if isinstance(caption, TelegramText) else TelegramText(caption or "")
@@ -127,7 +127,7 @@ class MediaSender:
 
     @staticmethod
     async def _send_audio(
-        message: Message, audio: list[Path], caption: TelegramText | None, metadata: dict[Path, "TrackInfo"]
+        message: Message, audio: list[Path], caption: TelegramText | None, metadata: dict[Path, TrackInfo]
     ):
         for i in range(0, len(audio), 10):
             chunk = audio[i : i + 10]

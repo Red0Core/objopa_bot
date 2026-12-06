@@ -1,5 +1,6 @@
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 import ujson
 from httpx import AsyncClient
@@ -24,7 +25,7 @@ def add_to_whitelist(symbol: str, name: str, file_path: Path = COINMARKETCAP_WHI
     else:
         # Загружаем существующий белый список
         try:
-            with open(file_path, "r") as file:
+            with open(file_path) as file:
                 data = ujson.load(file)
         except ujson.JSONDecodeError, FileNotFoundError:
             logger.error(f"Ошибка при чтении файла {file_path}. Создаю новый файл.")
@@ -56,7 +57,7 @@ def load_whitelist(symbol: str, file_path: Path = COINMARKETCAP_WHITELIST) -> li
     :return: Список символов токенов из белого списка.
     """
     try:
-        with open(file_path, "r") as file:
+        with open(file_path) as file:
             data = ujson.load(file)
             return data.get(symbol, [])
     except FileNotFoundError:

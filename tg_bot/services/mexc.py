@@ -16,7 +16,7 @@ def save_last_activity_id(activity_id):
 
 def get_last_activity_id():
     if os.path.exists(LAST_ACTIVITY_FILE):
-        with open(LAST_ACTIVITY_FILE, "r") as file:
+        with open(LAST_ACTIVITY_FILE) as file:
             return int(file.read().strip())
     return 0
 

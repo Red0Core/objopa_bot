@@ -28,7 +28,7 @@ def get_ai_client() -> GeminiModel:
 def load_trackers():
     if not os.path.exists(TRACK_FILE):
         return {}
-    with open(TRACK_FILE, "r", encoding="utf-8") as f:
+    with open(TRACK_FILE, encoding="utf-8") as f:
         return ujson.load(f)
 
 

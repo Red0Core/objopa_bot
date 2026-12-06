@@ -3,15 +3,13 @@
 Приоритет: кастомные версии -> yt-dlp -> gallery-dl
 """
 
-from __future__ import annotations
-
 import asyncio
 import re
 import traceback
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING
 
 from core.config import DOWNLOADS_DIR
 from core.logger import logger
@@ -44,11 +42,11 @@ class DownloadResult:
     """Результат скачивания медиа."""
 
     success: bool
-    files: List[Path]
-    caption: Optional[str | TelegramText] = None
-    error: Optional[str] = None
-    downloader_used: Optional[DownloaderType] = None
-    spotify_tracks: list["TrackInfo"] | None = None
+    files: list[Path]
+    caption: str | TelegramText | None = None
+    error: str | None = None
+    downloader_used: DownloaderType | None = None
+    spotify_tracks: list[TrackInfo] | None = None
 
 
 class DownloaderManager:

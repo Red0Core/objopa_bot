@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import APIRouter
 from pydantic import BaseModel
@@ -40,7 +40,7 @@ async def notify_image_selection(data: ImageSelectionRequest):
     payload = BaseWorkerTask(
         type="image_selection",
         task_id=data.task_id,
-        created_at=datetime.now(timezone.utc),
+        created_at=datetime.now(UTC),
         data=ImageSelectionTaskData(
             user_id=data.user_id,
             relative_paths=data.relative_paths,
