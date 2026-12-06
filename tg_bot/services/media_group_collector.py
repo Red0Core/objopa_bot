@@ -4,10 +4,10 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from time import monotonic
-from typing import Any
+from typing import Any, override
 
 from aiogram import BaseMiddleware
-from aiogram.types import Message
+from aiogram.types import Message, TelegramObject
 
 type AlbumKey = tuple[int | None, int, str]
 type SenderKey = tuple[int | None, int | None, int | None]
@@ -80,9 +80,16 @@ class MediaGroupCollector(BaseMiddleware):
                 if not any((item.caption or "").strip() for item in album.messages.values()):
                     await album.handled.wait()
 
+    @override
     async def __call__(
-        self, handler: Callable[[Message, dict[str, Any]], Awaitable[Any]], event: Message, data: dict[str, Any]
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
     ) -> Any:
+        if not isinstance(event, Message):
+            return await handler(event, data)
+
         if not event.media_group_id:
             if event.text and not event.text.startswith("/"):
                 await self._wait_for_previous_album(event)
