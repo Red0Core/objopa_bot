@@ -21,6 +21,11 @@ def _sender(message: Message) -> SenderKey:
     )
 
 
+def _is_ask(message: Message) -> bool:
+    parts = (message.caption or "").split(maxsplit=1)
+    return bool(parts) and parts[0].split("@", 1)[0] == "/ask"
+
+
 @dataclass(slots=True)
 class _Album:
     sender: SenderKey
@@ -99,10 +104,17 @@ class MediaGroupCollector(BaseMiddleware):
         self._prune(now)
         key = (*self._chat_key(event), event.media_group_id)
         if album := self._albums.get(key):
-            if event.message_id not in album.messages:
-                album.messages[event.message_id] = event
-                album.updated = now
-            return None
+            if event.message_id in album.messages:
+                return None
+            album.messages[event.message_id] = event
+            album.updated = now
+            if not album.ready.is_set():
+                return None
+
+            # The first handler already has its own snapshot. Route late updates separately.
+            if _is_ask(event):
+                return await handler(event, {**data, "media_album": album.ordered_messages()})
+            return await handler(event, data)
 
         album = _Album(_sender(event), now, now, {event.message_id: event})
         self._albums[key] = album
@@ -116,14 +128,7 @@ class MediaGroupCollector(BaseMiddleware):
             members = album.ordered_messages()
             captioned = [message for message in members if message.caption and message.caption.strip()]
             # Route /ask even when a preceding album item also has a caption.
-            command = next(
-                (
-                    message
-                    for message in captioned
-                    if (message.caption or "").split(maxsplit=1)[0].split("@", 1)[0] == "/ask"
-                ),
-                None,
-            )
+            command = next((message for message in captioned if _is_ask(message)), None)
             primary = command or (captioned[0] if captioned else members[0])
             album.ready.set()
             return await handler(primary, {**data, "media_album": members})
