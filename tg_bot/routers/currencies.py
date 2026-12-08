@@ -1,6 +1,11 @@
+import ast
 import asyncio
+import operator
+import re
 import traceback
+from collections.abc import Callable
 from datetime import date, timedelta
+from decimal import ROUND_HALF_UP, Decimal, DecimalException, DivisionByZero, localcontext
 from typing import Any
 
 import httpx
@@ -133,6 +138,44 @@ async def get_cbr_rates_handler(message: Message):
         await message.reply("Произошла ошибка при получении данных")
 
 
+_RATE_OPERATORS: dict[type[ast.operator], Callable[[Decimal, Decimal], Decimal]] = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+}
+
+
+def _parse_rate_amount(expression: str) -> Decimal:
+    expression = expression.replace(",", ".")
+    if len(expression) > 128 or not re.fullmatch(r"[0-9eE.+*/() -]+", expression):
+        raise ValueError("Invalid amount expression")
+
+    def calculate(node: ast.expr) -> Decimal:
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+            literal = ast.get_source_segment(expression, node)
+            if literal is not None:
+                return +Decimal(literal)
+        if isinstance(node, ast.BinOp) and (operation := _RATE_OPERATORS.get(type(node.op))) is not None:
+            left, right = calculate(node.left), calculate(node.right)
+            if isinstance(node.op, ast.Div) and not right:
+                raise DivisionByZero
+            return operation(left, right)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            operand = calculate(node.operand)
+            return -operand if isinstance(node.op, ast.USub) else operand
+        raise ValueError("Unsupported amount expression")
+
+    with localcontext(prec=50, Emax=308):
+        return calculate(ast.parse(expression, mode="eval").body)
+
+
+def _format_rate_amount(amount: Decimal) -> str:
+    with localcontext(rounding=ROUND_HALF_UP):
+        rounded = f"{amount:.3f}".rstrip("0").rstrip(".")
+    return "0" if rounded == "-0" else rounded
+
+
 @router.message(Command("rate"))
 async def convert_currency_handler(message: Message):
     """
@@ -140,38 +183,32 @@ async def convert_currency_handler(message: Message):
 
     Примеры:
     /rate 5 USD
-    /rate 5 USD RUB
+    /rate 100/3 USD RUB
     /rate 5 BYN USD RUB EUR
 
     Если валюты назначения не указаны, по дефолту конвертирует в RUB.
     """
-    if not message.text:
+    arguments = (message.text or "").split()[1:]
+    currency_start = next((index for index, value in enumerate(arguments) if re.fullmatch(r"[A-Za-z]{3}", value)), 0)
+    if not currency_start:
         await message.reply(
-            "❌ Использование: /rate <сумма> <из валюты> <в валюту...>\nПример: /rate 5 BYN USD RUB EUR"
-        )
-        return
-
-    parts = message.text.split()
-
-    if len(parts) < 3:
-        await message.reply(
-            "❌ Неверный формат!\n"
-            "Использование: /rate <сумма> <из валюты> <в валюту...>\n"
-            "Пример: /rate 5 BYN USD RUB EUR\n"
-            "Если валюту назначения не указать: /rate 5 USD → RUB"
+            "Использование: /rate сумма исходная_валюта [валюты назначения]\n"
+            "Пример: /rate 100/3 USD RUB EUR\n"
+            "Без валюты назначения бот переводит в RUB."
         )
         return
 
     try:
-        amount = float(parts[1].replace(",", "."))
-        from_currency = parts[2].upper()
-        to_currencies = [currency.upper() for currency in parts[3:]] or ["RUB"]
-    except ValueError:
-        await message.reply("❌ Сумма должна быть числом!")
+        amount = _parse_rate_amount(" ".join(arguments[:currency_start]))
+    except DivisionByZero:
+        await message.reply("❌ На ноль делить нельзя.")
+        return
+    except DecimalException, SyntaxError, ValueError:
+        await message.reply("❌ Укажи число или выражение с +, -, * и /. Например: /rate (100 + 50)/3 USD RUB")
         return
 
-    # Убираем дубликаты, но сохраняем порядок
-    to_currencies = list(dict.fromkeys(to_currencies))
+    from_currency, *to_currencies = (value.upper() for value in arguments[currency_start:])
+    to_currencies = list(dict.fromkeys(to_currencies)) or ["RUB"]
 
     try:
         async with httpx.AsyncClient() as session:
@@ -198,10 +235,10 @@ async def convert_currency_handler(message: Message):
             if from_currency == "RUB":
                 amount_in_rub = amount
             else:
-                amount_in_rub = amount * rates_dict[from_currency]["rate"]
+                amount_in_rub = amount * Decimal(str(rates_dict[from_currency]["rate"]))
 
             output = "💱 <b>Конвертация валют</b>\n\n"
-            output += f"<code>{amount:.2f}</code> <b>{from_currency}</b>:\n"
+            output += f"<code>{_format_rate_amount(amount)}</code> <b>{from_currency}</b>:\n"
 
             results: list[str] = []
 
@@ -209,10 +246,11 @@ async def convert_currency_handler(message: Message):
                 if to_currency == "RUB":
                     result = amount_in_rub
                 else:
-                    result = amount_in_rub / rates_dict[to_currency]["rate"]
+                    result = amount_in_rub / Decimal(str(rates_dict[to_currency]["rate"]))
 
-                output += f"→ <code>{result:.2f}</code> <b>{to_currency}</b>\n"
-                results.append(f"{result:.2f} {to_currency}")
+                formatted_result = _format_rate_amount(result)
+                output += f"→ <code>{formatted_result}</code> <b>{to_currency}</b>\n"
+                results.append(f"{formatted_result} {to_currency}")
 
             output += "\n"
 
