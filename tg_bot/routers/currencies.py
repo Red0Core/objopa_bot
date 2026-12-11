@@ -176,6 +176,34 @@ def _format_rate_amount(amount: Decimal) -> str:
     return "0" if rounded == "-0" else rounded
 
 
+def _parse_rate_request(arguments: str) -> tuple[list[tuple[Decimal, str]], list[str]]:
+    """Каждый код завершает сумму. Коды без суммы в конце задают валюты результата."""
+    terms: list[tuple[Decimal, str]] = []
+    targets: list[str] = []
+    start = 0
+    for match in re.finditer(r"(?<![A-Za-z])[A-Za-z]{3}(?![A-Za-z])", arguments):
+        expression = arguments[start : match.start()].strip()
+        start = match.end()
+        code = match.group().upper()
+        if not expression and terms:
+            targets.append(code)
+            continue
+        if targets or not expression or (terms and expression[0] not in "+-"):
+            raise ValueError("Invalid currency expression")
+        if terms:
+            amount = _parse_rate_amount(expression[1:].strip())
+            if expression[0] == "-":
+                amount = amount.copy_negate()
+        else:
+            amount = _parse_rate_amount(expression)
+        terms.append((amount, code))
+
+    if not terms or arguments[start:].strip():
+        raise ValueError("Missing amount or currency")
+    defaults = ["USD", "RUB"] if len(terms) > 1 else ["RUB"]
+    return terms, list(dict.fromkeys(targets)) or defaults
+
+
 @router.message(Command("rate"))
 async def convert_currency_handler(message: Message):
     """
@@ -185,30 +213,26 @@ async def convert_currency_handler(message: Message):
     /rate 5 USD
     /rate 100/3 USD RUB
     /rate 5 BYN USD RUB EUR
+    /rate 100 USD + 100 RUB EUR
 
-    Если валюты назначения не указаны, по дефолту конвертирует в RUB.
+    Без валют назначения показывает RUB для одной суммы, USD и RUB для нескольких.
     """
-    arguments = (message.text or "").split()[1:]
-    currency_start = next((index for index, value in enumerate(arguments) if re.fullmatch(r"[A-Za-z]{3}", value)), 0)
-    if not currency_start:
-        await message.reply(
-            "Использование: /rate сумма исходная_валюта [валюты назначения]\n"
-            "Пример: /rate 100/3 USD RUB EUR\n"
-            "Без валюты назначения бот переводит в RUB."
-        )
-        return
-
+    arguments = " ".join((message.text or "").split()[1:])
     try:
-        amount = _parse_rate_amount(" ".join(arguments[:currency_start]))
+        terms, to_currencies = _parse_rate_request(arguments)
     except DivisionByZero:
         await message.reply("❌ На ноль делить нельзя.")
         return
     except DecimalException, SyntaxError, ValueError:
-        await message.reply("❌ Укажи число или выражение с +, -, * и /. Например: /rate (100 + 50)/3 USD RUB")
+        await message.reply(
+            "❌ Укажи число или выражение и код валюты.\n"
+            "/rate (100 + 50)/3 USD RUB\n"
+            "/rate 100 USD + 100 RUB EUR\n"
+            "Без валюты назначения одна сумма выводится в RUB, несколько — в USD и RUB."
+        )
         return
 
-    from_currency, *to_currencies = (value.upper() for value in arguments[currency_start:])
-    to_currencies = list(dict.fromkeys(to_currencies)) or ["RUB"]
+    currencies = dict.fromkeys([code for _, code in terms] + to_currencies)
 
     try:
         async with httpx.AsyncClient() as session:
@@ -220,50 +244,42 @@ async def convert_currency_handler(message: Message):
                 await message.reply("Нет данных для конвертации")
                 return
 
-            rates_dict = {item["char_code"]: item for item in data["rates"]}
+            rates = {item["char_code"]: Decimal(str(item["rate"])) for item in data["rates"]}
+            rates["RUB"] = Decimal(1)
+            not_found_currencies = [code for code in currencies if code not in rates]
 
-            if from_currency != "RUB" and from_currency not in rates_dict:
-                await message.reply(f"❌ Валюта {from_currency} не найдена в ЦБ РФ")
+            if not_found_currencies:
+                await message.reply(f"❌ Валюты не найдены в ЦБ РФ: {', '.join(not_found_currencies)}")
                 return
 
-            not_found = [currency for currency in to_currencies if currency != "RUB" and currency not in rates_dict]
+            with localcontext(prec=50):
+                amount_in_rub = sum((amount * rates[code] for amount, code in terms), Decimal(0))
 
-            if not_found:
-                await message.reply(f"❌ Валюты не найдены в ЦБ РФ: {', '.join(not_found)}")
-                return
-
-            if from_currency == "RUB":
-                amount_in_rub = amount
-            else:
-                amount_in_rub = amount * Decimal(str(rates_dict[from_currency]["rate"]))
-
+            parts: list[str] = []
+            for amount, code in terms:
+                sign = (" − " if amount < 0 else " + ") if parts else ""
+                value = amount.copy_abs() if parts else amount
+                parts.append(f"{sign}<code>{_format_rate_amount(value)}</code> <b>{code}</b>")
             output = "💱 <b>Конвертация валют</b>\n\n"
-            output += f"<code>{_format_rate_amount(amount)}</code> <b>{from_currency}</b>:\n"
+            output += "".join(parts) + ":\n"
 
             results: list[str] = []
 
             for to_currency in to_currencies:
-                if to_currency == "RUB":
-                    result = amount_in_rub
-                else:
-                    result = amount_in_rub / Decimal(str(rates_dict[to_currency]["rate"]))
-
+                result = amount_in_rub / rates[to_currency]
                 formatted_result = _format_rate_amount(result)
                 output += f"→ <code>{formatted_result}</code> <b>{to_currency}</b>\n"
                 results.append(f"{formatted_result} {to_currency}")
 
             output += "\n"
 
-            if from_currency != "RUB":
-                output += f"Курс {from_currency}: {rates_dict[from_currency]['rate']:.4f} ₽\n"
-
-            for to_currency in to_currencies:
-                if to_currency != "RUB":
-                    output += f"Курс {to_currency}: {rates_dict[to_currency]['rate']:.4f} ₽\n"
+            for code in currencies:
+                if code != "RUB":
+                    output += f"Курс {code} ЦБ РФ: {rates[code]:.4f} ₽\n"
 
             await message.reply(output, parse_mode="html")
 
-            logger.info(f"Конвертация: {amount} {from_currency} → {', '.join(results)}")
+            logger.info(f"Конвертация: {arguments} → {', '.join(results)}")
 
     except httpx.HTTPStatusError as e:
         if e.response.status_code == 400:
