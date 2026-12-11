@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
 from curl_cffi.requests import AsyncSession
 from redis.asyncio import Redis
 from telegramify_markdown import MessageEntity, utf16_len
@@ -401,6 +402,63 @@ async def ensure_tokens() -> None:
     await _load_tokens_from_redis()
 
 
+def _keep_original_language(language: str | None) -> bool:
+    return (language or "").lower().replace("_", "-").split("-")[0] in {"ru", "en"}
+
+
+async def _translate_tweet(
+    session: AsyncSession, headers: dict[str, str], tweet_id: str, text: str, language: str | None, protected: bool
+) -> str | None:
+    if _keep_original_language(language) or not re.fullmatch(r"[0-9]+", tweet_id):
+        return None
+    content = re.sub(r"https?://\S+|@[A-Za-z0-9_]+", "", text)
+    if not any(char.isalpha() for char in content):
+        return None
+
+    # X переводит пост отдельным запросом в той же сессии, что и GraphQL.
+    if language and language != "und":
+        try:
+            response = await session.post(
+                "https://api.x.com/2/grok/translation.json",
+                headers={**headers, "x-twitter-client-language": "ru"},
+                json={"content_type": "POST", "id": tweet_id, "dst_lang": "ru", "include_polls": False},
+                impersonate="chrome",
+                allow_redirects=False,
+                timeout=4,
+            )
+            response.raise_for_status()
+            translated = response.json()["result"]["text"]
+            if isinstance(translated, str) and translated.strip() and translated.strip() != text.strip():
+                return translated.strip()
+        except Exception as exc:
+            logger.debug(f"Перевод через X недоступен ({type(exc).__name__})")
+
+    if protected:
+        return None
+    # Для публичных постов FxTwitter получает только ID, без cookies и заголовков X.
+    try:
+        async with (
+            asyncio.timeout(6),
+            httpx.AsyncClient(
+                headers={"User-Agent": "ObjopaBot/1.0 (+https://github.com/Red0Core/objopa_bot)"}
+            ) as client,
+        ):
+            fallback = await client.get(f"https://api.fxtwitter.com/status/{tweet_id}/ru")
+            fallback.raise_for_status()
+            tweet = fallback.json()["tweet"]
+        if str(tweet["id"]) != tweet_id or _keep_original_language(tweet.get("lang")):
+            return None
+        translation = tweet.get("translation") or {}
+        if translation.get("target_lang") != "ru" or _keep_original_language(translation.get("source_lang")):
+            return None
+        translated = translation.get("text")
+        if isinstance(translated, str) and translated.strip() and translated.strip() != text.strip():
+            return translated.strip()
+    except (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        logger.warning(f"Перевод твита недоступен ({type(exc).__name__})")
+    return None
+
+
 async def download_twitter_media(
     url: str, download_path: Path = DOWNLOADS_DIR
 ) -> tuple[list[Path], list[Path], TelegramText | None, str | None]:
@@ -447,6 +505,8 @@ async def download_twitter_media(
             "features": json.dumps(spec.features, separators=(",", ":")),
             "fieldToggles": json.dumps(spec.field_toggles, separators=(",", ":")),
         }
+
+        tweet_headers: dict[str, str] = {}
 
         async def fetch(spec_obj: TwitterQuerySpec, use_auth: bool) -> tuple[dict | None, str | None]:
             hdrs = {
@@ -536,6 +596,7 @@ async def download_twitter_media(
                         msg = "; ".join(e.get("message", "") for e in data2["errors"])
                         last_err = msg
                         continue
+                    tweet_headers.update(hdrs)
                     return data2, None
                 # if loop completes with no return
                 return None, last_err or "Unknown error"
@@ -595,13 +656,19 @@ async def download_twitter_media(
         if used_guest:
             logger.info("Используем guest token")
 
-    try:
-        result = data["data"]["tweetResult"]["result"]
-        result = result.get("tweet", result)
-    except Exception:
-        token_info = "(guest token)" if used_guest else "(auth token)"
-        return [], [], None, f"Некорректный ответ Twitter {token_info}"
+        try:
+            result = data["data"]["tweetResult"]["result"]
+            result = result.get("tweet", result)
+        except Exception:
+            token_info = "(guest token)" if used_guest else "(auth token)"
+            return [], [], None, f"Некорректный ответ Twitter {token_info}"
 
+        return await _download_tweet(session, tweet_headers, tweet_id, result, download_path)
+
+
+async def _download_tweet(
+    session: AsyncSession, headers: dict[str, str], tweet_id: str, main_tweet: dict, download_path: Path
+) -> tuple[list[Path], list[Path], TelegramText | None, str | None]:
     # If no media on the main node, try quoted/retweeted nodes
     def pick_media_node(node: dict) -> dict:
         legacy = node.get("legacy", {}) if isinstance(node, dict) else {}
@@ -617,25 +684,14 @@ async def download_twitter_media(
                     return alt
         return node
 
-    result = pick_media_node(result)
-
-    screen_name = (
-        (result.get("core", {}).get("user_results", {}).get("result", {}).get("legacy", {}).get("screen_name"))
-        or (result.get("core", {}).get("user_results", {}).get("result", {}).get("core", {}).get("screen_name"))
-        or ""
-    )
-    full_text = result.get("legacy", {}).get("full_text", "")
-    if screen_name:
-        prefix = full_text + "\n" if full_text else ""
-        author = MessageEntity(
-            type="text_link",
-            offset=utf16_len(prefix),
-            length=utf16_len(screen_name),
-            url=f"https://x.com/{screen_name}",
-        )
-        caption = TelegramText(prefix + screen_name, [author])
-    else:
-        caption = TelegramText(full_text) if full_text else None
+    result = pick_media_node(main_tweet)
+    legacy = result.get("legacy", {})
+    user = result.get("core", {}).get("user_results", {}).get("result", {})
+    screen_name = user.get("legacy", {}).get("screen_name") or user.get("core", {}).get("screen_name")
+    full_text = legacy.get("full_text") or ""
+    # У цитаты или ретвита должен быть собственный ID, иначе перевод будет от другого поста.
+    media_tweet_id = result.get("rest_id") or legacy.get("id_str") or (tweet_id if result is main_tweet else "")
+    protected = bool((user.get("privacy") or {}).get("protected") or user.get("legacy", {}).get("protected"))
 
     media_items = result.get("legacy", {}).get("extended_entities", {}).get("media", [])
     image_files = []
@@ -701,7 +757,27 @@ async def download_twitter_media(
                 except Exception as e:  # noqa: BLE001
                     logger.error(f"Error downloading {v_url}: {e}")
 
-    await asyncio.gather(*(download_item(it) for it in media_items))
+    async with asyncio.TaskGroup() as tasks:
+        translation = tasks.create_task(
+            _translate_tweet(session, headers, str(media_tweet_id), full_text, legacy.get("lang"), protected)
+        )
+        for item in media_items:
+            tasks.create_task(download_item(item))
+
+    if translated := translation.result():
+        full_text = f"🇷🇺 {translated}\n\nОригинал\n{full_text}"
+    caption: TelegramText | None
+    if screen_name:
+        prefix = full_text + "\n" if full_text else ""
+        author = MessageEntity(
+            type="text_link",
+            offset=utf16_len(prefix),
+            length=utf16_len(screen_name),
+            url=f"https://x.com/{screen_name}",
+        )
+        caption = TelegramText(prefix + screen_name, [author])
+    else:
+        caption = TelegramText(full_text) if full_text else None
 
     return image_files, video_files, caption, None
 
