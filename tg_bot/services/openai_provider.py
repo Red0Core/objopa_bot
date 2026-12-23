@@ -150,14 +150,25 @@ def _with_citations(response: Response) -> str:
     return _NATIVE_CITATION.sub("", "".join(chunks) or response.output_text)
 
 
-def _estimate_luna_tokens(response: Response, search_calls: int) -> float | None:
+# Standard USD per million tokens (input, cached input, output).
+# https://developers.openai.com/api/docs/pricing
+_STANDARD_RATES = {
+    "gpt-6-luna": (0.10, 0.01, 0.50),
+    "gpt-6.2-sol": (2.00, 0.10, 10.00),
+}
+
+
+def _estimate_tokens_and_search(response: Response, search_calls: int) -> float | None:
     usage = response.usage
-    if response.model != "gpt-6-luna" or usage is None or usage.input_tokens > 272_000:
+    model = re.sub(r"-\d{4}-\d{2}-\d{2}$", "", response.model)
+    rates = _STANDARD_RATES.get(model)
+    if rates is None or usage is None or usage.input_tokens > 272_000:
         return None
+    input_rate, cached_rate, output_rate = rates
     cached = usage.input_tokens_details.cached_tokens
-    # Public Standard rates. Cache writes and transcription charges are separate.
+    # Cache writes and transcription charges are separate.
     return (
-        (usage.input_tokens - cached) * 0.10 + cached * 0.01 + usage.output_tokens * 0.50
+        (usage.input_tokens - cached) * input_rate + cached * cached_rate + usage.output_tokens * output_rate
     ) / 1_000_000 + search_calls * 0.01
 
 
@@ -410,7 +421,7 @@ class OpenAIResponsesModel(AIModelInterface):
                 store=False,
                 reasoning={"effort": cast(ReasoningEffort, config.OPENAI_REASONING_EFFORT)},
                 text={"verbosity": cast(Literal["low", "medium", "high"], config.OPENAI_VERBOSITY)}
-                if self.model == "gpt-6-luna"
+                if self.model in {"gpt-6-luna", "gpt-6.2-sol"}
                 else openai.omit,
                 tools=[{"type": "web_search", "search_context_size": "low"}]
                 if config.OPENAI_WEB_SEARCH_ENABLED
@@ -435,7 +446,7 @@ class OpenAIResponsesModel(AIModelInterface):
             usage.output_tokens_details.reasoning_tokens if usage else None,
             len(searches),
             failed_searches,
-            _estimate_luna_tokens(response, len(searches)),
+            _estimate_tokens_and_search(response, len(searches)),
         )
         if response.status == "failed":
             if getattr(response.error, "code", None) == "insufficient_quota":
