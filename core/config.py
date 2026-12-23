@@ -66,14 +66,14 @@ if AI_PROVIDER not in {"openai", "gemini"}:
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 CHATGPT_API_KEY = os.getenv("CHATGPT_API_KEY", "")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip() or CHATGPT_API_KEY.strip()
-OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-6-luna")
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-6.2-sol")
 OPENAI_REASONING_EFFORT = os.getenv("OPENAI_REASONING_EFFORT", "medium")
 OPENAI_VERBOSITY = os.getenv("OPENAI_VERBOSITY", "high").strip().lower()
 if OPENAI_VERBOSITY not in {"low", "medium", "high"}:
     raise ValueError("OPENAI_VERBOSITY must be low, medium, or high.")
 OPENAI_WEB_SEARCH_ENABLED = os.getenv("OPENAI_WEB_SEARCH_ENABLED", "true").strip().lower() in {"true", "1", "yes", "on"}
 OPENAI_TRANSCRIPTION_MODEL = os.getenv("OPENAI_TRANSCRIPTION_MODEL", "gpt-transcribe")
-OPENAI_MAX_OUTPUT_TOKENS = bounded_env_int("OPENAI_MAX_OUTPUT_TOKENS", 16384, 16, 32768)
+OPENAI_MAX_OUTPUT_TOKENS = bounded_env_int("OPENAI_MAX_OUTPUT_TOKENS", 32768, 16, 32768)
 OPENAI_MAX_TOOL_CALLS = bounded_env_int("OPENAI_MAX_TOOL_CALLS", 6, 1, 20)
 OPENAI_VIDEO_MAX_FRAMES = bounded_env_int("OPENAI_VIDEO_MAX_FRAMES", 24, 1, 48)
 OPENAI_VIDEO_FRAME_INTERVAL = bounded_env_int("OPENAI_VIDEO_FRAME_INTERVAL", 2, 1, 60)
