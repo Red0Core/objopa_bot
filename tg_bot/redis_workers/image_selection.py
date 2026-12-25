@@ -10,6 +10,7 @@ from redis.exceptions import BusyLoadingError, ConnectionError, TimeoutError
 from core.config import UPLOAD_DIR
 from core.logger import logger
 from core.redis_client import get_redis
+from tg_bot.services.message_context import remember_sent_post
 
 
 async def poll_image_selection(bot: Bot):
@@ -74,6 +75,7 @@ async def poll_image_selection(bot: Bot):
                     try:
                         start = time.time()
                         msgs = await bot.send_media_group(chat_id=user_id, media=media)  # type: ignore
+                        await remember_sent_post(msgs, "")
                         for msg in msgs:
                             await r.lpush(f"delete:tg_messages_id:{user_id}:{task_id}", msg.message_id)  # type: ignore
                         await bot.send_message(
