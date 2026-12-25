@@ -68,7 +68,11 @@ class MediaGroupCollector(BaseMiddleware):
         if album is None:
             return (message,)
         await album.ready.wait()
-        messages = {**album.messages, message.message_id: message}
+        # A reply can omit the caption that was present in the original update.
+        messages = album.messages.copy()
+        original = messages.get(message.message_id)
+        if original is None or message.caption:
+            messages[message.message_id] = message
         return tuple(messages[message_id] for message_id in sorted(messages))
 
     async def _wait_for_previous_album(self, message: Message) -> None:
@@ -120,7 +124,11 @@ class MediaGroupCollector(BaseMiddleware):
         self._albums[key] = album
         try:
             while len(album.messages) < 10:
-                wait = min(album.started + self.max_wait, album.updated + self.quiet_period) - monotonic()
+                # One item cannot be a complete album. Give the second update the full time budget.
+                now = monotonic()
+                deadline = album.started + self.max_wait
+                quiet_from = now if len(album.messages) == 1 else album.updated
+                wait = min(deadline, quiet_from + self.quiet_period) - now
                 if wait <= 0:
                     break
                 await asyncio.sleep(wait)

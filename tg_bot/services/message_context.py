@@ -1,6 +1,9 @@
 """Recover readable Telegram reply context, including rich blocks."""
 
 import asyncio
+import json
+from collections import deque
+from time import monotonic
 from typing import Any
 
 from aiogram.types import Message
@@ -10,6 +13,89 @@ from core.redis_client import get_redis
 
 TTL = 86400
 MAX_BYTES = 131072
+
+# Telegram replies contain only the selected message, even for an album we sent.
+_recent_posts: deque[tuple[float, frozenset[str], str]] = deque(maxlen=128)
+
+
+def _post_prefix(message: Message) -> str:
+    sender = message.from_user
+    bot_id = message.bot.id if message.bot else (sender.id if sender and sender.is_bot else 0)
+    return f"ai:post:{bot_id}:{message.chat.id}:"
+
+
+def _post_id(message: Message) -> str:
+    return f"album:{message.media_group_id}" if message.media_group_id else str(message.message_id)
+
+
+async def remember_sent_post(messages: list[Message], text: str) -> None:
+    """Keep albums separate, even when one download produces several Telegram groups."""
+    parts = [item for item in messages if isinstance(item, Message)]
+    if len(parts) < 2:
+        return
+    groups: dict[tuple[str, str], dict[int, Message]] = {}
+    for item in parts:
+        # A split caption belongs to the first group of this post.
+        post_id = _post_id(item) if item.photo else _post_id(parts[0])
+        groups.setdefault((_post_prefix(item), post_id), {})[item.message_id] = item
+
+    entries: dict[str, str] = {}
+    for (prefix, post_id), members in groups.items():
+        photos = [
+            (item.message_id, item.media_group_id, item.photo[-1].model_dump(mode="json", exclude_none=True))
+            for item in sorted(members.values(), key=lambda msg: msg.message_id)
+            if item.photo
+        ]
+        payload = json.dumps({"text": text, "photos": photos}, ensure_ascii=False)
+        if len(payload.encode("utf-8")) > MAX_BYTES:
+            continue
+        key = prefix + post_id
+        aliases = {prefix + str(message_id) for message_id in members} - {key}
+        _recent_posts.append((monotonic() + TTL, frozenset({key, *aliases}), payload))
+        entries[key] = payload
+        entries.update(dict.fromkeys(aliases, post_id))
+    if not entries:
+        return
+    try:
+        async with asyncio.timeout(1):
+            redis = await get_redis()
+            async with redis.pipeline() as pipe:
+                for key, value in entries.items():
+                    pipe.set(key, value, ex=TTL)
+                await pipe.execute()
+    except Exception:
+        logger.warning("Sent post saved in memory only")
+
+
+async def sent_post_context(source: Message) -> tuple[tuple[Message, ...], str] | None:
+    prefix = _post_prefix(source)
+    key = prefix + _post_id(source)
+    now = monotonic()
+    while _recent_posts and _recent_posts[0][0] <= now:
+        _recent_posts.popleft()
+    payload: str | bytes | None = next((data for _, keys, data in reversed(_recent_posts) if key in keys), None)
+    try:
+        if payload is None:
+            if not source.media_group_id and not (source.from_user and source.from_user.is_bot):
+                return None
+            async with asyncio.timeout(1):
+                redis = await get_redis()
+                payload = await redis.get(key)
+                if isinstance(payload, bytes):
+                    payload = payload.decode()
+                if payload and (payload.isdecimal() or payload.startswith("album:")):
+                    payload = await redis.get(prefix + payload)
+        if not payload:
+            return None
+        post = json.loads(payload)
+        photos = tuple(
+            Message(message_id=message_id, chat=source.chat, date=source.date, media_group_id=group_id, photo=[photo])
+            for message_id, group_id, photo in post["photos"]
+        )
+        return photos, post["text"]
+    except Exception:
+        logger.warning("Sent post context unavailable")
+        return None
 
 
 def render(value: Any, *, display_math: bool = False) -> str:

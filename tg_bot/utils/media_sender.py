@@ -13,6 +13,7 @@ from aiogram.types import (
 
 from core.logger import logger
 from core.memory import MAX_MEDIA_BYTES, cleanup_paths
+from tg_bot.services.message_context import remember_sent_post
 from tg_bot.utils.telegram_text import CAPTION_LIMIT, MESSAGE_LIMIT, TelegramText, split_text
 
 if TYPE_CHECKING:
@@ -48,9 +49,11 @@ class MediaSender:
                 sendable.append(path)
 
             caption_parts = split_text(caption, first_limit=CAPTION_LIMIT if sendable else MESSAGE_LIMIT)
+            post: list[Message] = []
             if not files:
                 for part in caption_parts:
-                    await message.reply(**part.message_args())
+                    post.append(await message.reply(**part.message_args()))
+                await remember_sent_post(post, caption.text)
                 return bool(caption_parts)
 
             audio_metadata = {track.local_path: track for track in spotify_tracks or ()}
@@ -67,7 +70,9 @@ class MediaSender:
             caption_used = False
 
             if images:
-                await MediaSender._send_images(message, images, caption_parts[0] if caption_parts else None)
+                post = await MediaSender._send_images(
+                    message, images, caption_parts[0] if caption_parts else None, caption.text
+                )
                 caption_used = True
 
             if videos:
@@ -88,9 +93,11 @@ class MediaSender:
             if not sendable and files:
                 await message.reply("Файл больше 50 МБ, Telegram его не примет. Скачиваю только то, что влезает.")
 
-            start_idx = 1 if caption_used else 0
-            for part in caption_parts[start_idx:]:
-                await message.reply(**part.message_args())
+            continuations = caption_parts[1:] if caption_used else caption_parts
+            if continuations:
+                for part in continuations:
+                    post.append(await message.reply(**part.message_args()))
+                await remember_sent_post(post, caption.text)
 
             return True
 
@@ -101,19 +108,28 @@ class MediaSender:
             cleanup_paths(files)
 
     @staticmethod
-    async def _send_images(message: Message, images: list[Path], caption: TelegramText | None):
+    async def _send_images(
+        message: Message, images: list[Path], caption: TelegramText | None, full_text: str
+    ) -> list[Message]:
+        first_batch: list[Message] = []
         for i in range(0, len(images), 10):
             chunk = images[i : i + 10]
             caption_args = caption.caption_args() if i == 0 and caption else {}
             if len(chunk) == 1:
-                await message.reply_photo(FSInputFile(chunk[0]), **caption_args)
+                sent = [await message.reply_photo(FSInputFile(chunk[0]), **caption_args)]
             else:
                 media_group = [InputMediaPhoto(media=FSInputFile(chunk[0]), **caption_args)]
                 media_group.extend(InputMediaPhoto(media=FSInputFile(img)) for img in chunk[1:])
-                await message.reply_media_group(media=cast(list[MediaUnion], media_group))
+                sent = list(await message.reply_media_group(media=cast(list[MediaUnion], media_group)))
+
+            # Make the album available before sending other files or waiting between batches.
+            await remember_sent_post(sent, full_text)
+            if i == 0:
+                first_batch = sent
 
             if i + 10 < len(images):
                 await asyncio.sleep(5)
+        return first_batch
 
     @staticmethod
     async def _send_videos(message: Message, videos: list[Path], caption: TelegramText | None):

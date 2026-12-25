@@ -204,6 +204,7 @@ class GeminiFile:
     mime_type: str | None = None
     filename: str | None = None
     telegram_id: str | None = None
+    media_group_id: str | None = None
 
     def __post_init__(self):
         if not self.file_path.exists():
