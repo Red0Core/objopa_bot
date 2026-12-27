@@ -6,6 +6,7 @@ no Bearer tokens, usernames or real CDN URLs from personal HAR captures.
 
 import asyncio
 import importlib.util
+import json
 import sys
 import types
 from dataclasses import dataclass
@@ -189,73 +190,74 @@ class FakeResponse:
 
 
 class FakeSession:
-    def __init__(self, response):
-        self.response = response
+    def __init__(self, *responses):
+        self.responses = iter(responses)
         self.calls = []
 
-    async def get_async(self, url, **kwargs):
-        self.calls.append((url, kwargs))
-        if isinstance(self.response, Exception):
-            raise self.response
-        return self.response
+    async def request_async(self, method, url, *, exact_headers, allow_redirects):
+        self.calls.append((method, url, exact_headers, allow_redirects))
+        response = next(self.responses)
+        if isinstance(response, Exception):
+            raise response
+        return response
 
 
 def test_minimal_headers_and_fixed_domain(native):
     session = FakeSession(FakeResponse())
     client = native.NativeInstagramClient(session, "dummy-not-real")
     assert asyncio.run(client._get("/api/v1/clips/item/?clips_media_shortcode=ABC"))["status"] == "ok"
-    url, kwargs = session.calls[0]
-    assert url.startswith("https://i.instagram.com/api/v1/clips/item/")
-    assert kwargs["allow_redirects"] is False
-    assert kwargs["headers"]["X-IG-App-ID"] == native.APP_ID
-    assert kwargs["headers"]["Authorization"] == "Bearer dummy-not-real"
+    [(method, url, exact_headers, allow_redirects)] = session.calls
+    assert method == "GET"
+    assert url == "https://i.instagram.com/api/v1/clips/item/?clips_media_shortcode=ABC"
+    assert allow_redirects is False
+    assert exact_headers == [
+        ("Authorization", "Bearer dummy-not-real"),
+        ("User-Agent", native.NATIVE_USER_AGENT),
+        ("X-IG-App-ID", native.APP_ID),
+        ("Accept", "application/json"),
+        ("Accept-Language", "ru-RU, en-US"),
+    ]
 
 
 def test_http_429(native):
     client = native.NativeInstagramClient(FakeSession(FakeResponse(429)), "test-token")
-    with pytest.raises(native.NativeRateLimited):
+    with pytest.raises(native.NativeRateLimited, match="HTTP 429"):
         asyncio.run(client._get("/api/v1/feed/user/123/story/"))
 
 
 def test_http_200_status_fail(native):
     client = native.NativeInstagramClient(FakeSession(FakeResponse(200, b'{"status":"fail"}')), "test-token")
-    with pytest.raises(native.NativeInstagramError):
+    with pytest.raises(native.NativeInstagramError, match="status != ok"):
         asyncio.run(client._get("/api/v1/feed/user/123/story/"))
 
 
 def test_redirect_rejected(native):
     client = native.NativeInstagramClient(FakeSession(FakeResponse(302)), "test-token")
-    with pytest.raises(native.NativeInstagramError):
+    with pytest.raises(native.NativeInstagramError, match="HTTP 302"):
         asyncio.run(client._get("/api/v1/feed/user/123/story/"))
 
 
 def test_error_does_not_echo_secret(native):
-    client = native.NativeInstagramClient(
-        FakeSession(RuntimeError("Bearer SENSITIVE_TEST_SECRET")), "SENSITIVE_TEST_SECRET"
-    )
-    with pytest.raises(native.NativeInstagramError) as err:
+    session = FakeSession(RuntimeError("Bearer SENSITIVE_TEST_SECRET"))
+    client = native.NativeInstagramClient(session, "SENSITIVE_TEST_SECRET")
+    with pytest.raises(native.NativeInstagramError, match="Instagram native transport failure") as err:
         asyncio.run(client._get("/api/v1/feed/user/123/story/"))
+    assert len(session.calls) == 1
     assert "SENSITIVE_TEST_SECRET" not in str(err.value)
 
 
 def test_profile_then_exact_story(native):
-    class Session:
-        calls = []
-
-        async def get_async(self, url, **kwargs):
-            self.calls.append(url)
-            if "/usernameinfo/" in url:
-                return FakeResponse(200, b'{"status":"ok", "user":{"pk":48686554188}}')
-            return FakeResponse(
-                200,
-                b'{"status":"ok", "reel":{"items":[{"pk":111,"media_type":1,"image_versions2":{"candidates":[{"url":"https://img.cdninstagram.com/x.jpg"}]}},{"pk":222,"media_type":1,"image_versions2":{"candidates":[{"url":"https://img.cdninstagram.com/y.jpg"}]}}]}}',
-            )
-
-    s = Session()
-    post = asyncio.run(native.NativeInstagramClient(s, "test-token").story("test_user", "222", "x"))
+    items = [photo() | {"pk": 111}, photo("https://img.cdninstagram.com/y.jpg") | {"pk": 222}]
+    session = FakeSession(
+        FakeResponse(200, b'{"status":"ok", "user":{"pk":48686554188}}'),
+        FakeResponse(200, json.dumps({"status": "ok", "reel": {"items": items}}).encode()),
+    )
+    post = asyncio.run(native.NativeInstagramClient(session, "test-token").story("test_user", "222", "x"))
     assert post.media[0].url.endswith("y.jpg")
-    assert "/users/test_user/usernameinfo/" in s.calls[0]
-    assert "/feed/user/48686554188/story/" in s.calls[1]
+    assert [(method, url) for method, url, *_ in session.calls] == [
+        ("GET", "https://i.instagram.com/api/v1/users/test_user/usernameinfo/"),
+        ("GET", "https://i.instagram.com/api/v1/feed/user/48686554188/story/"),
+    ]
 
 
 def test_unsafe_user_identifier(native):
