@@ -77,9 +77,17 @@ async def _lookup(
 ) -> list[types.Message]:
     chat_id, mid = source.chat.id, source.message_id
     raw_id, peer_type = utils.resolve_id(chat_id)
-    # A bot can use a zero access hash even when its fresh session has never seen this chat.
     if peer_type is types.PeerChannel:
-        peer = types.InputPeerChannel(raw_id, 0)
+        # InputPeerChannel(id, 0) skips Telethon's cache and channels.getChannels lookup.
+        try:
+            peer = await client.get_input_entity(types.PeerChannel(raw_id))
+        except ValueError, errors.ChannelInvalidError:
+            if not source.chat.username:
+                raise
+            peer = await client.get_input_entity("@" + source.chat.username)
+        # A public username can move to a different chat.
+        if utils.get_peer_id(peer) != chat_id:
+            raise ValueError("Resolved a different Telegram channel")
     elif peer_type is types.PeerChat:
         peer = types.InputPeerChat(raw_id)
     else:
@@ -148,10 +156,10 @@ class TelegramAlbums:
             self._client = client
             return client
 
-    def _failed(self, exc: Exception) -> None:
+    def _failed(self, exc: Exception, operation: str) -> None:
         if isinstance(exc, errors.FloodWaitError):
             self._retry_at = max(self._retry_at, monotonic() + exc.seconds)
-        logger.warning("Telegram album lookup unavailable ({})", type(exc).__name__)
+        logger.warning("Telegram album {} failed ({})", operation, type(exc).__name__)
 
     async def complete(self, source: Message, known: tuple[Message, ...]) -> tuple[MediaSource, ...]:
         if not API_ID or not API_HASH or not source.bot or source.bot.token != TOKEN_BOT:
@@ -180,9 +188,12 @@ class TelegramAlbums:
                     )
                 elif remote := _attachment(item):
                     members.append(remote)
+            logger.info(
+                "Telegram album resolved: cached={}, matched={}, available={}", len(known), len(batch), len(members)
+            )
             return tuple(members)
         except Exception as exc:
-            self._failed(exc)
+            self._failed(exc, f"lookup in {source.chat.type} (using {len(known)} cached)")
             return known
 
     async def download(self, item: AlbumAttachment, destination: BinaryIO) -> bool:
@@ -193,7 +204,7 @@ class TelegramAlbums:
                 await self._client.download_media(item.media, file=destination, thumb=item.thumb)
                 return destination.tell() > 0
         except Exception as exc:
-            self._failed(exc)
+            self._failed(exc, "media download")
             return False
 
     async def close(self) -> None:
@@ -204,7 +215,7 @@ class TelegramAlbums:
                     await self._client.disconnect()
                     self._client = None
         except Exception as exc:
-            self._failed(exc)
+            self._failed(exc, "disconnect")
 
 
 telegram_albums = TelegramAlbums()
