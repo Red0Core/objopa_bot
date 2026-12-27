@@ -29,6 +29,7 @@ from tg_bot.services.gpt import (
     QuotaExceededError,
     RateLimitError,
     UnexpectedResponseError,
+    with_reply_file_positions,
 )
 from tg_bot.services.openai_media import (
     AUDIO_EXTENSIONS,
@@ -261,6 +262,7 @@ class OpenAIResponsesModel(AIModelInterface):
         history: ResponseInputParam | None = None,
         *,
         transcription_prompt: str | None = None,
+        reply_file_ids: frozenset[str] = frozenset(),
         quoted_attachments: Sequence[GeminiFile] = (),
         history_attachment_ids: Sequence[set[str]] = (),
     ) -> tuple[list[ResponseInputContentParam], set[str], str]:
@@ -272,7 +274,8 @@ class OpenAIResponsesModel(AIModelInterface):
                 raise AIModelError("Для веб-поиска доступны публичные HTTP/HTTPS-ссылки без учётных данных.")
             if not files and not quoted_attachments and not prompt.strip():
                 return [], set(), ""
-            content = [_input_text(prompt or "Проанализируй вложение.")]
+            text = prompt or "Проанализируй вложение."
+            content = [_input_text(with_reply_file_positions(text, files, reply_file_ids))]
             async with openai.AsyncOpenAI(api_key=self.api_key, max_retries=0, timeout=120) as client:
                 media_cache: dict[tuple[str, bool, str], list[ResponseInputContentParam]] = {}
                 for attachment in files:
@@ -290,6 +293,7 @@ class OpenAIResponsesModel(AIModelInterface):
                     if not _in_history(quoted_attachments, retained_ids):
                         content.pop()
                         _append_attachments(files, quoted_attachments)
+                        content[0] = _input_text(with_reply_file_positions(text, files, reply_file_ids))
                         for item in quoted_attachments:
                             content.extend(await self._attachment(client, item, media_cache))
                             if _payload_size(content) > MAX_HISTORY_BYTES:
@@ -305,13 +309,18 @@ class OpenAIResponsesModel(AIModelInterface):
                 if (
                     _TRANSCRIBE_ONLY.fullmatch(question)
                     and files
+                    and (not reply_file_ids or reply_file_ids <= uploaded_ids)
                     and len(content) == len(files) + 1
                     and all(
                         part["type"] == "input_text" and part["text"].startswith("Расшифровка речи")
                         for part in content[1:]
                     )
                 ):
-                    transcript = "\n\n".join(part["text"] for part in content[1:] if part["type"] == "input_text")
+                    transcript = "\n\n".join(
+                        part["text"]
+                        for file, part in zip(files, content[1:], strict=True)
+                        if part["type"] == "input_text" and (not reply_file_ids or file.telegram_id in reply_file_ids)
+                    )
                     return history_content, uploaded_ids, transcript
                 return history_content, uploaded_ids, await self._respond(client, request, system_prompt)
         finally:
@@ -540,13 +549,15 @@ class OpenAIResponsesChat(OpenAIResponsesModel, AIChatInterface):
         attachment: GeminiFile | None = None,
         attachments: Sequence[GeminiFile] = (),
         speaker: str = "",
+        reply_file_ids: frozenset[str] = frozenset(),
     ) -> str:
         incoming = (attachment, *attachments) if attachment is not None else tuple(attachments)
         try:
             async with self._lock:
                 if self._closed:
                     raise AIModelError("Сессия завершена. Откройте новую через /chat.")
-                quoted = incoming if _in_history(incoming, self._attachment_ids) else ()
+                only_replies = not reply_file_ids or all(file.telegram_id in reply_file_ids for file in incoming)
+                quoted = incoming if only_replies and _in_history(incoming, self._attachment_ids) else ()
                 if not quoted:
                     self.add_files(incoming)
                 user_prompt = prompt
@@ -557,6 +568,7 @@ class OpenAIResponsesChat(OpenAIResponsesModel, AIChatInterface):
                     self._preferences,
                     self._history,
                     transcription_prompt=prompt,
+                    reply_file_ids=reply_file_ids,
                     quoted_attachments=quoted,
                     history_attachment_ids=self._attachment_ids,
                 )

@@ -234,6 +234,16 @@ class GeminiFile:
                     self.mime_type = "application/octet-stream"  # Fallback to generic binary
 
 
+def with_reply_file_positions(prompt: str, files: Sequence[GeminiFile], reply_file_ids: frozenset[str]) -> str:
+    """Identify a quoted subset by its position in the assembled upload queue."""
+    if not reply_file_ids or len(files) < 2:
+        return prompt
+    positions = [str(i) for i, file in enumerate(files, 1) if file.telegram_id in reply_file_ids]
+    if not positions or len(positions) == len(files):
+        return prompt
+    return f"{prompt}\n\n[Ответ на вложения № {', '.join(positions)} из {len(files)} в текущем сообщении.]"
+
+
 async def wait_for_file_active(client: Any, file_obj: Any) -> Any:
     """Ожидает, пока файл Gemini перейдет в состояние ACTIVE."""
     start_time = time.time()
@@ -410,11 +420,16 @@ class GeminiChatModel(AIChatInterface):
             raise AIModelError(f"Не удалось создать чат: {e}") from e
 
     async def send_message(
-        self, prompt: str, *, attachment: GeminiFile | None = None, attachments: Sequence[GeminiFile] = ()
+        self,
+        prompt: str,
+        *,
+        attachment: GeminiFile | None = None,
+        attachments: Sequence[GeminiFile] = (),
+        reply_file_ids: frozenset[str] = frozenset(),
     ) -> str:
         async with self._message_lock:
             self.add_files((attachment, *attachments) if attachment is not None else attachments)
-            return await self._send_message(prompt)
+            return await self._send_message(with_reply_file_positions(prompt, self.files_to_upload, reply_file_ids))
 
     async def _send_message(self, prompt: str) -> str:
         """Отправляет сообщение в чат, включая добавленные файлы."""

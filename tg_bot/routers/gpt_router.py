@@ -375,6 +375,9 @@ async def handle_gpt_chat(message: Message, media_album: tuple[Message, ...] = (
         if media_album:
             _check_album(message, media_album)
         reply_sources, reply = await _reply_context(message) if text else ((), "")
+        reply_file_ids = frozenset(
+            info[0].file_unique_id for source in reply_sources if (info := _attachment_info(source)) is not None
+        )
         sources = _media_sources(*reply_sources, *(media_album or (message,)))
         if reply_sources and session.files_to_upload:
             queued_ids = {file.telegram_id for file in session.files_to_upload if file.telegram_id}
@@ -402,9 +405,13 @@ async def handle_gpt_chat(message: Message, media_album: tuple[Message, ...] = (
         single = attachments[0] if len(attachments) == 1 else None
         album_files = attachments if len(attachments) > 1 else ()
         if isinstance(session, GeminiChatModel):
-            answer = await session.send_message(f"{speaker}: {prompt}", attachment=single, attachments=album_files)
+            answer = await session.send_message(
+                f"{speaker}: {prompt}", attachment=single, attachments=album_files, reply_file_ids=reply_file_ids
+            )
         else:
-            answer = await session.send_message(prompt, attachment=single, attachments=album_files, speaker=speaker)
+            answer = await session.send_message(
+                prompt, attachment=single, attachments=album_files, speaker=speaker, reply_file_ids=reply_file_ids
+            )
         answer, gif = read_gif_response(answer)
         if pastebin:
             link = await upload_to_pastebin(answer)
