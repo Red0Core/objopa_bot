@@ -23,6 +23,7 @@ dependencies = [
     "redis[hiredis]>=6.4.0",
     "sympy>=1.14.0",
     "telegramify-markdown>=1.2.0",
+    "telethon>=1.46.0,<2",
     "ujson>=5.12.0",
     "uvloop>=0.21.0 ; sys_platform == 'linux'",
     "websockets>=15.0.1",

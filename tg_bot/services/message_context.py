@@ -3,10 +3,11 @@
 import asyncio
 import json
 from collections import deque
+from collections.abc import Iterable, Iterator
 from time import monotonic
 from typing import Any
 
-from aiogram.types import Message
+from aiogram.types import Message, PhotoSize, RichBlockList, RichBlockPhoto, RichBlockUnion
 
 from core.logger import logger
 from core.redis_client import get_redis
@@ -16,6 +17,7 @@ MAX_BYTES = 131072
 
 # Telegram replies contain only the selected message, even for an album we sent.
 _recent_posts: deque[tuple[float, frozenset[str], str]] = deque(maxlen=128)
+_recent_items: deque[tuple[float, str, int, str, str]] = deque(maxlen=1280)
 
 
 def _post_prefix(message: Message) -> str:
@@ -26,6 +28,91 @@ def _post_prefix(message: Message) -> str:
 
 def _post_id(message: Message) -> str:
     return f"album:{message.media_group_id}" if message.media_group_id else str(message.message_id)
+
+
+async def remember_album_item(message: Message, *, from_reply: bool = False) -> None:
+    """Keep only the file reference and caption, never the sender or the reply chain."""
+    group = message.media_group_id
+    if not group:
+        return
+    prefix = _post_prefix(message)
+    if from_reply and any(
+        p == prefix and mid == message.message_id and expiry > monotonic()
+        for expiry, p, mid, _, _ in reversed(_recent_items)
+    ):
+        return
+    item: dict[str, Any] = {"caption": extract_message_text(message)}
+    if message.photo:
+        item["photo"] = [message.photo[-1].model_dump(mode="json", exclude_none=True)]
+    elif message.video:
+        item["video"] = message.video.model_dump(mode="json", exclude_none=True)
+    elif message.document:
+        item["document"] = message.document.model_dump(mode="json", exclude_none=True)
+    else:
+        return
+    payload = json.dumps(item, ensure_ascii=False)
+    if len(payload.encode("utf-8")) > MAX_BYTES:
+        return
+    entry = (monotonic() + TTL, prefix, message.message_id, group, payload)
+    if not from_reply:
+        _recent_items.append(entry)
+    key = prefix + "incoming:" + group
+    try:
+        async with asyncio.timeout(1):
+            redis = await get_redis()
+            async with redis.pipeline() as pipe:
+                # Concurrent and late updates must not overwrite the other members.
+                if from_reply:
+                    # The quoted copy may omit the original caption.
+                    pipe.hsetnx(key, str(message.message_id), payload)
+                else:
+                    pipe.hset(key, str(message.message_id), payload)
+                pipe.expire(key, TTL)
+                pipe.set(prefix + f"member:{message.message_id}", group, ex=TTL)
+                inserted, *_ = await pipe.execute()
+                if from_reply and not inserted:
+                    return
+    except Exception:
+        logger.warning("Incoming album item saved in memory only")
+    if from_reply:
+        _recent_items.append(entry)
+
+
+async def incoming_album(source: Message, local: tuple[Message, ...]) -> tuple[Message, ...]:
+    """Merge a reply, the active collector and any members seen by earlier routers."""
+    if not source.media_group_id and not (source.photo or source.document or source.video):
+        return local
+    prefix = _post_prefix(source)
+    now = monotonic()
+    while _recent_items and _recent_items[0][0] <= now:
+        _recent_items.popleft()
+    group = source.media_group_id or next(
+        (g for _, p, mid, g, _ in reversed(_recent_items) if p == prefix and mid == source.message_id), None
+    )
+    saved: dict[int, str | bytes] = {}
+    try:
+        async with asyncio.timeout(1):
+            redis = await get_redis()
+            if not group:
+                cached_group = await redis.get(prefix + f"member:{source.message_id}")
+                group = cached_group.decode() if isinstance(cached_group, bytes) else cached_group
+            if group:
+                entries = await redis.hgetall(prefix + "incoming:" + group)
+                saved = {int(mid): value for mid, value in entries.items()}
+    except Exception:
+        logger.warning("Using local Telegram album context")
+    if not group:
+        return local
+    saved.update({mid: payload for _, p, mid, g, payload in _recent_items if p == prefix and g == group})
+    members = {part.message_id: part for part in local}
+    for mid, payload in saved.items():
+        try:
+            members[mid] = Message(
+                message_id=mid, chat=source.chat, date=source.date, media_group_id=group, **json.loads(payload)
+            )
+        except ValueError, TypeError:
+            logger.warning("Skipping unreadable Telegram album item")
+    return tuple(members[mid] for mid in sorted(members))
 
 
 async def remember_sent_post(messages: list[Message], text: str) -> None:
@@ -70,10 +157,13 @@ async def remember_sent_post(messages: list[Message], text: str) -> None:
 async def sent_post_context(source: Message) -> tuple[tuple[Message, ...], str] | None:
     prefix = _post_prefix(source)
     key = prefix + _post_id(source)
+    alias = prefix + str(source.message_id)
     now = monotonic()
     while _recent_posts and _recent_posts[0][0] <= now:
         _recent_posts.popleft()
-    payload: str | bytes | None = next((data for _, keys, data in reversed(_recent_posts) if key in keys), None)
+    payload: str | bytes | None = next(
+        (data for _, keys, data in reversed(_recent_posts) if key in keys or alias in keys), None
+    )
     try:
         if payload is None:
             if not source.media_group_id and not (source.from_user and source.from_user.is_bot):
@@ -81,6 +171,8 @@ async def sent_post_context(source: Message) -> tuple[tuple[Message, ...], str] 
             async with asyncio.timeout(1):
                 redis = await get_redis()
                 payload = await redis.get(key)
+                if not payload and alias != key:
+                    payload = await redis.get(alias)
                 if isinstance(payload, bytes):
                     payload = payload.decode()
                 if payload and (payload.isdecimal() or payload.startswith("album:")):
@@ -96,6 +188,18 @@ async def sent_post_context(source: Message) -> tuple[tuple[Message, ...], str] 
     except Exception:
         logger.warning("Sent post context unavailable")
         return None
+
+
+def rich_photos(blocks: Iterable[RichBlockUnion]) -> Iterator[PhotoSize]:
+    """A photo block holds alternate sizes of one image, including inside collages."""
+    for block in blocks:
+        if isinstance(block, RichBlockPhoto) and block.photo:
+            yield block.photo[-1]
+        elif isinstance(block, RichBlockList):
+            for item in block.items:
+                yield from rich_photos(item.blocks)
+        elif children := getattr(block, "blocks", None):
+            yield from rich_photos(children)
 
 
 def render(value: Any, *, display_math: bool = False) -> str:
@@ -116,7 +220,7 @@ def render(value: Any, *, display_math: bool = False) -> str:
     if kind == "url":
         return f"[{text}]({value['url']})"
     if kind == "heading":
-        return "#" * min(6, max(1, value.get("size", 1))) + " " + text
+        return "#" * min(6, max(1, int(value.get("size", 1)))) + " " + text
     if kind == "pre":
         return f"```{value.get('language', '')}\n{text}\n```"
     if kind == "list":
@@ -126,7 +230,7 @@ def render(value: Any, *, display_math: bool = False) -> str:
         return "\n".join(rows)
     if kind in {"blockquote", "expandable_blockquote", "pullquote"}:
         return "\n".join("> " + line for line in blocks.splitlines())
-    return text or blocks or render(value.get("caption", ""))
+    return "\n".join(filter(None, (text, blocks, render(value.get("caption", "")), render(value.get("credit", "")))))
 
 
 def extract_message_text(message: Message) -> str:
@@ -160,8 +264,8 @@ async def extract_reply_context(message: Message) -> str:
     try:
         async with asyncio.timeout(1):
             redis = await get_redis()
-            text = await redis.get(f"ai:reply:{source.chat.id}:{source.message_id}")
-            return text if isinstance(text, str) else ""
+            cached = await redis.get(f"ai:reply:{source.chat.id}:{source.message_id}")
+            return cached if isinstance(cached, str) else ""
     except Exception:
         logger.warning("Reply context cache unavailable")
         return ""

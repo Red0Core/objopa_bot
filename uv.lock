@@ -1625,6 +1625,7 @@ dependencies = [
     { name = "redis", extra = ["hiredis"] },
     { name = "sympy" },
     { name = "telegramify-markdown" },
+    { name = "telethon" },
     { name = "ujson" },
     { name = "uvloop", marker = "sys_platform == 'linux'" },
     { name = "websockets" },
@@ -1662,6 +1663,7 @@ requires-dist = [
     { name = "redis", extras = ["hiredis"], specifier = ">=6.4.0" },
     { name = "sympy", specifier = ">=1.14.0" },
     { name = "telegramify-markdown", specifier = ">=1.2.0" },
+    { name = "telethon", specifier = ">=1.46.0,<2" },
     { name = "ujson", specifier = ">=5.12.0" },
     { name = "uvloop", marker = "sys_platform == 'linux'", specifier = ">=0.21.0" },
     { name = "websockets", specifier = ">=15.0.1" },
@@ -1926,6 +1928,12 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/8a/55/b77bda4e5e5f5971fb51b07663694690e9afdb9402136c16a522bd621cad/protobuf-7.36.2-cp310-abi3-win_amd64.whl", hash = "sha256:a300819d441e078a5608c0d3c709796bb548136058fda017ae51d425b44fd353", size = 456514, upload-time = "2026-09-17T20:07:57.188Z" },
     { url = "https://files.pythonhosted.org/packages/e4/04/d52c7016b04b6c5108f26691f9d33ec82a9b65d041f1a9c771137693d618/protobuf-7.36.2-py3-none-any.whl", hash = "sha256:bdb3a345d48db958e6ce1f18e508beb0cc981d64f24088427549c866cd039f1e", size = 179806, upload-time = "2026-09-17T20:07:58.211Z" },
 ]
+
+[[package]]
+name = "pyaes"
+version = "1.6.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/44/66/2c17bae31c906613795711fc78045c285048168919ace2220daa372c7d72/pyaes-1.6.1.tar.gz", hash = "sha256:02c1b1405c38d3c370b085fb952dd8bea3fadcee6411ad99f312cc129c536d8f", size = 28536, upload-time = "2017-09-20T21:17:54.23Z" }
 
 [[package]]
 name = "pyasn1"
@@ -2420,6 +2428,18 @@ wheels = [
 ]
 
 [[package]]
+name = "rsa"
+version = "4.9.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pyasn1" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/da/8a/22b7beea3ee0d44b1916c0c1cb0ee3af23b700b6da9f04991899d0c555d4/rsa-4.9.1.tar.gz", hash = "sha256:e7bdbfdb5497da4c07dfd35530e1a902659db6ff241e39d9953cad06ebd0ae75", size = 29034, upload-time = "2025-04-16T09:51:18.218Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/64/8d/0133e4eb4beed9e425d9a98ed6e081a55d195481b7632472be1af08d2f6b/rsa-4.9.1-py3-none-any.whl", hash = "sha256:68635866661c6836b8d39430f97a996acbd61bfa49406748ea243539fe239762", size = 34696, upload-time = "2025-04-16T09:51:17.142Z" },
+]
+
+[[package]]
 name = "ruff"
 version = "0.17.6"
 source = { registry = "https://pypi.org/simple" }
@@ -2509,6 +2529,19 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/24/ac/9f99a0cca1264cae1016ac41f0a45ee1ce9798f4583e118d3209176c950f/telegramify_markdown-1.4.4.tar.gz", hash = "sha256:de8e473388bee0779d258b182f6f2dee1d39deaec392fdfcd751af3083dd9158", size = 109724, upload-time = "2026-12-01T04:52:34.798Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/87/86/4861d850fb527ba5e37ea6d1045e546a102e0450816c994fce9924665bb5/telegramify_markdown-1.4.4-py3-none-any.whl", hash = "sha256:da4f2b78f3576940e1489f544c73ab5f9d63a562d91337ad9c52d0596240d7b1", size = 69859, upload-time = "2026-12-01T04:52:33.723Z" },
+]
+
+[[package]]
+name = "telethon"
+version = "1.46.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pyaes" },
+    { name = "rsa" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/e4/e9/b0a7b4af3ad1302845cce64e62cfd9040d6ae2d8b49c391a51dddc347eea/telethon-1.46.0.tar.gz", hash = "sha256:8357f5719376a9c1ddf0999136a44594a5b21b453647f1e146c169483b6a67df", size = 766624, upload-time = "2026-11-17T19:46:48.924Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/82/33/30d84b58c52231ae6b3e6b918cee4a8a040338eef814e4e57217e849f18a/telethon-1.46.0-py3-none-any.whl", hash = "sha256:c56e55e4a1f95fde556fe13459a542fc758e8ba501c0bf76f2fc5d8409fa81cb", size = 836173, upload-time = "2026-11-17T19:46:46.848Z" },
 ]
 
 [[package]]

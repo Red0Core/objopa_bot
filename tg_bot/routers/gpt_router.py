@@ -28,9 +28,16 @@ from tg_bot.services.gpt import (
 )
 from tg_bot.services.gptchat_manager import ChatSessionManager
 from tg_bot.services.media_group_collector import MediaGroupCollector
-from tg_bot.services.message_context import extract_message_text, extract_reply_context, sent_post_context
+from tg_bot.services.message_context import (
+    extract_message_text,
+    extract_reply_context,
+    incoming_album,
+    rich_photos,
+    sent_post_context,
+)
 from tg_bot.services.openai_media import MAX_TELEGRAM_FILE_BYTES
 from tg_bot.services.pastebin import upload_to_pastebin
+from tg_bot.services.telegram_albums import AlbumAttachment, MediaSource, telegram_albums
 
 router = Router()
 media_collector = MediaGroupCollector()
@@ -94,8 +101,10 @@ class _LimitedDownload(io.BufferedWriter):
 
 
 def _attachment_info(
-    source: Message,
-) -> tuple[Document | PhotoSize | Audio | Voice | Video | VideoNote, str, str] | None:
+    source: MediaSource,
+) -> tuple[Document | PhotoSize | Audio | Voice | Video | VideoNote | AlbumAttachment, str, str] | None:
+    if isinstance(source, AlbumAttachment):
+        return source, source.kind, ".jpg" if source.photo else ""
     if source.document:
         return source.document, "document", ""
     if source.photo:
@@ -111,7 +120,7 @@ def _attachment_info(
     return None
 
 
-async def _download_attachment(message: Message, source: Message) -> GeminiFile | None:
+async def _download_attachment(message: Message, source: MediaSource) -> GeminiFile | None:
     info = _attachment_info(source)
     if info is None:
         return None
@@ -119,9 +128,9 @@ async def _download_attachment(message: Message, source: Message) -> GeminiFile 
     mime = getattr(media, "mime_type", None)
     if kind == "photo":
         mime = "image/jpeg"
-    elif source.voice and media is source.voice:
+    elif isinstance(media, Voice):
         mime = mime or "audio/ogg"
-    elif source.video_note and media is source.video_note:
+    elif isinstance(media, VideoNote):
         mime = "video/mp4"
     extension = (mimetypes.guess_extension(mime) if mime else None) or extension
     filename = getattr(media, "file_name", None) or f"{kind}{extension}"
@@ -142,19 +151,47 @@ async def _download_attachment(message: Message, source: Message) -> GeminiFile 
         path = Path(temporary.name)
     try:
         with _LimitedDownload(path.open("wb", buffering=0)) as destination:
-            await bot.download(media, destination=destination)
-        return GeminiFile(path, mime, filename, media.file_unique_id, source.media_group_id)
+            if isinstance(media, AlbumAttachment):
+                downloaded = await telegram_albums.download(media, destination)
+            else:
+                await bot.download(media, destination=destination)
+                downloaded = True
+        if not downloaded:
+            path.unlink(missing_ok=True)
+            return None
+        return GeminiFile(path, mime, filename, media.file_unique_id, source.media_group_id, source.message_id)
     except BaseException:
         path.unlink(missing_ok=True)
         raise
 
 
-async def _download_attachments(message: Message, sources: tuple[Message, ...]) -> list[GeminiFile]:
+async def _download_attachments(message: Message, sources: tuple[MediaSource, ...]) -> list[GeminiFile]:
+    # A large companion video should not prevent a reply to the photos in its album.
+    group = sources[0].media_group_id if sources else None
+    same_group = group and all(item.media_group_id == group for item in sources)
+    photos = tuple(item for item in sources if item.photo)
+    reply = message.reply_to_message
+    quoted_photos = (
+        same_group
+        and photos
+        and reply
+        and reply.photo
+        and (group == reply.media_group_id or any(item.message_id == reply.message_id for item in photos))
+    )
+    if quoted_photos:
+        sources = tuple(
+            item
+            for item in sources
+            if item.photo
+            or (info := _attachment_info(item)) is None
+            or (info[0].file_size or 0) <= MAX_TELEGRAM_FILE_BYTES
+        )
     if AI_PROVIDER == "openai" and len(sources) > 1:
         from tg_bot.services.openai_provider import MAX_ALBUM_PHOTOS, MAX_ATTACHMENTS
 
-        group = sources[0].media_group_id
-        album = group and all(item.media_group_id == group and item.photo for item in sources)
+        if quoted_photos and len(sources) > MAX_ATTACHMENTS:
+            sources = photos
+        album = same_group and len(sources) == len(photos)
         limit = MAX_ALBUM_PHOTOS if album else MAX_ATTACHMENTS
         if len(sources) > limit:
             raise AIModelError(f"OpenAI принимает до {limit} вложений в одном запросе.")
@@ -164,6 +201,8 @@ async def _download_attachments(message: Message, sources: tuple[Message, ...]) 
         for source in sources:
             attachment = await _download_attachment(message, source)
             if attachment is None:
+                if isinstance(source, AlbumAttachment):
+                    continue
                 if len(sources) > 1:
                     raise AIModelError("В альбоме есть вложение неподдерживаемого типа.")
                 continue
@@ -179,47 +218,66 @@ async def _download_attachments(message: Message, sources: tuple[Message, ...]) 
         raise
 
 
-def _album_text(messages: Iterable[Message]) -> str:
-    texts = dict.fromkeys(extract_message_text(item).strip() for item in messages)
+def _album_text(messages: Iterable[MediaSource]) -> str:
+    texts = dict.fromkeys(
+        (item.caption if isinstance(item, AlbumAttachment) else extract_message_text(item)).strip() for item in messages
+    )
     return "\n".join(filter(None, texts))
 
 
-class _IncompleteAlbumError(AIModelError):
-    pass
+def _partial_album(members: tuple[MediaSource, ...]) -> bool:
+    return len(members) == 1 and bool(members[0].photo and members[0].media_group_id)
 
 
-def _check_album(source: Message, members: tuple[Message, ...]) -> None:
-    if source.photo and source.media_group_id and len(members) < 2:
-        raise _IncompleteAlbumError("Вижу только часть альбома. Перешли весь альбом с подписью и повтори вопрос.")
-
-
-async def _reply_context(message: Message) -> tuple[tuple[Message, ...], str]:
+async def _reply_context(message: Message) -> tuple[tuple[MediaSource, ...], str]:
     source = message.reply_to_message
     if source is None:
         return (), await extract_reply_context(message)
     if source.bot is None and message.bot is not None:
         source = source.model_copy().as_(message.bot)
-    sources = await media_collector.members(source)
-    post = await sent_post_context(source) if len(sources) == 1 else None
+    local = await media_collector.members(source)
+    sources: tuple[MediaSource, ...]
+    post = await sent_post_context(source)
     if post is not None:
-        sources, text = post
+        photos, text = post
+        if source.photo:
+            members = {item.message_id: item for item in (*local, *photos)}
+            sources = tuple(members[mid] for mid in sorted(members))
+        else:
+            sources = photos
+        text = text or extract_message_text(source)
     else:
+        local = await incoming_album(source, local)
+        sources = await telegram_albums.complete(source, local) if source.chat.id == message.chat.id else local
         text = _album_text(sources) or await extract_reply_context(message)
-    _check_album(source, sources)
     if message.quote and message.quote.text and message.quote.text != text:
         text = f"{text}\n\nВыделенная цитата: {message.quote.text}"
     return sources, text
 
 
-def _media_sources(*messages: Message) -> tuple[Message, ...]:
-    return tuple(
-        item
-        for item in messages
-        if item.photo or item.video or item.document or item.audio or item.voice or item.video_note
-    )
+def _media_sources(*messages: MediaSource) -> tuple[MediaSource, ...]:
+    sources: list[MediaSource] = []
+    for item in messages:
+        if (
+            isinstance(item, AlbumAttachment)
+            or item.photo
+            or item.video
+            or item.document
+            or item.audio
+            or item.voice
+            or item.video_note
+        ):
+            sources.append(item)
+        elif item.rich_message:
+            photos = list(rich_photos(item.rich_message.blocks))
+            group = f"rich:{item.message_id}" if len(photos) > 1 else None
+            sources.extend(item.model_copy(update={"photo": [photo], "media_group_id": group}) for photo in photos)
+    return tuple(sources)
 
 
-def _with_reply_context(question: str, reply: str) -> str:
+def _with_reply_context(question: str, reply: str, partial: bool = False) -> str:
+    if partial:
+        question += "\n\n[Доступна только часть альбома. Кратко укажи это и ответь по доступным данным.]"
     if not reply:
         return question
     return f"Контекст из предыдущего сообщения:\n---\n{reply}\n---\n\n{question}"
@@ -236,8 +294,6 @@ async def _report_error(message: Message, error: Exception, placeholder: Message
         text = "Модель временно перегружена. Попробуйте позже."
     elif isinstance(error, UnexpectedResponseError):
         text = "Не удалось получить корректный ответ от модели."
-    elif isinstance(error, _IncompleteAlbumError):
-        text = str(error)
     elif isinstance(error, AIModelError):
         text = str(error) if AI_PROVIDER == "openai" else "Не удалось обработать запрос Gemini."
     else:
@@ -254,17 +310,18 @@ async def handle_ask_gpt(message: Message, media_album: tuple[Message, ...] = ()
     attachments: list[GeminiFile] = []
     placeholder = None
     try:
-        _check_album(message, media_album)
         parts = (message.text or message.caption or "").split(maxsplit=1)
         question = parts[1] if len(parts) > 1 else ""
         other_captions = _album_text(item for item in media_album if item.message_id != message.message_id)
         question = "\n".join(filter(None, (question, other_captions)))
         reply_sources, reply = await _reply_context(message)
+        partial = _partial_album(reply_sources) or _partial_album(media_album)
         sources = _media_sources(*reply_sources, *(media_album or (message,)))
         attachments = await _download_attachments(message, sources)
+        partial |= len(attachments) < len(sources)
         if attachments and not question:
             question = "Проанализируй альбом." if len(attachments) > 1 else "Проанализируй прикреплённый файл."
-        prompt = _with_reply_context(question, reply)
+        prompt = _with_reply_context(question, reply, partial)
         if not prompt.strip():
             await message.answer("Использование: /ask <вопрос> или /ask в ответ на сообщение с вложением.")
             return
@@ -372,13 +429,13 @@ async def handle_gpt_chat(message: Message, media_album: tuple[Message, ...] = (
     placeholder = None
     queued = False
     try:
-        if media_album:
-            _check_album(message, media_album)
         reply_sources, reply = await _reply_context(message) if text else ((), "")
+        partial = _partial_album(reply_sources) or _partial_album(media_album)
+        reply_media = _media_sources(*reply_sources)
         reply_file_ids = frozenset(
-            info[0].file_unique_id for source in reply_sources if (info := _attachment_info(source)) is not None
+            info[0].file_unique_id for source in reply_media if (info := _attachment_info(source)) is not None
         )
-        sources = _media_sources(*reply_sources, *(media_album or (message,)))
+        sources = reply_media + _media_sources(*(media_album or (message,)))
         if reply_sources and session.files_to_upload:
             queued_ids = {file.telegram_id for file in session.files_to_upload if file.telegram_id}
             sources = tuple(
@@ -387,6 +444,7 @@ async def handle_gpt_chat(message: Message, media_album: tuple[Message, ...] = (
                 if (info := _attachment_info(item)) is None or info[0].file_unique_id not in queued_ids
             )
         attachments = await _download_attachments(message, sources)
+        partial |= len(attachments) < len(sources)
         if not text:
             if attachments:
                 session.add_files(attachments)
@@ -400,7 +458,7 @@ async def handle_gpt_chat(message: Message, media_album: tuple[Message, ...] = (
         pastebin = text.rstrip().endswith("pastebin")
         if pastebin:
             text = text.rstrip()[: -len("pastebin")].strip()
-        prompt = _with_reply_context(text, reply)
+        prompt = _with_reply_context(text, reply, partial)
         placeholder = await message.answer("Обрабатываю... Пожалуйста, подождите.")
         single = attachments[0] if len(attachments) == 1 else None
         album_files = attachments if len(attachments) > 1 else ()

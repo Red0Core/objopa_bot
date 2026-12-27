@@ -9,6 +9,8 @@ from typing import Any, override
 from aiogram import BaseMiddleware
 from aiogram.types import Message, TelegramObject
 
+from tg_bot.services.message_context import remember_album_item
+
 type AlbumKey = tuple[int | None, int, str]
 type SenderKey = tuple[int | None, int | None, int | None]
 
@@ -48,6 +50,35 @@ class MediaGroupCollector(BaseMiddleware):
         self.ttl = ttl
         self.max_cached = max_cached
         self._albums: dict[AlbumKey, _Album] = {}
+        self._routing: dict[asyncio.Event, Message] = {}
+
+    async def index_album(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        """Observe updates before a command router can consume the caption or delay a photo."""
+        if not isinstance(event, Message):
+            return await handler(event, data)
+        if event.media_group_id:
+            save = remember_album_item(event)
+        elif (source := event.reply_to_message) and source.media_group_id and source.photo:
+            # Replies can reveal members of older albums that predate the cache.
+            save = remember_album_item(source.model_copy().as_(event.bot), from_reply=True)
+        else:
+            return await handler(event, data)
+        pending = asyncio.create_task(save)
+        routed = asyncio.Event()
+        if event.media_group_id:
+            self._routing[routed] = event
+            data["album_routed"] = routed
+        try:
+            return await handler(event, data)
+        finally:
+            self._routing.pop(routed, None)
+            routed.set()
+            await pending
 
     @staticmethod
     def _chat_key(message: Message) -> tuple[int | None, int]:
@@ -78,6 +109,21 @@ class MediaGroupCollector(BaseMiddleware):
     async def _wait_for_previous_album(self, message: Message) -> None:
         """A quick follow-up can arrive before an uncaptioned album is queued in /chat."""
         chat_key, sender = self._chat_key(message), _sender(message)
+        # An earlier filter may still be running when the question reaches this router.
+        waiting = [
+            routed
+            for routed, item in self._routing.items()
+            if not routed.is_set()
+            and self._chat_key(item) == chat_key
+            and _sender(item) == sender
+            and item.message_id < message.message_id
+        ]
+        if waiting:
+            try:
+                async with asyncio.timeout(self.max_wait):
+                    await asyncio.gather(*(routed.wait() for routed in waiting))
+            except TimeoutError:
+                pass
         for key, album in tuple(self._albums.items()):
             if (
                 key[:2] == chat_key
@@ -99,6 +145,8 @@ class MediaGroupCollector(BaseMiddleware):
         if not isinstance(event, Message):
             return await handler(event, data)
 
+        if routed := data.pop("album_routed", None):
+            routed.set()
         if not event.media_group_id:
             if event.text and not event.text.startswith("/"):
                 await self._wait_for_previous_album(event)

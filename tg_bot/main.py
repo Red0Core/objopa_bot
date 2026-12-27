@@ -21,6 +21,7 @@ from core.logger import logger
 from core.memory import AIOHTTP_CONNECTOR_LIMIT, start_memory_maintenance, trim_memory
 from tg_bot.routers import setup_routers
 from tg_bot.services.message_queue import MessageQueue
+from tg_bot.services.telegram_albums import telegram_albums
 from tg_bot.tasks.startup import BackgroundTasks
 
 
@@ -58,6 +59,7 @@ async def main():
             allowed_updates=dp.resolve_used_update_types(),
         )
     finally:
+        await telegram_albums.close()
         await background.stop()
         await bot.session.close()
         trim_memory()

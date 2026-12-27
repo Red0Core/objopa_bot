@@ -18,34 +18,27 @@ if TYPE_CHECKING:
     from google.genai import types
     from google.genai.chats import AsyncChat
 
-    from tg_bot.services.gemini_tools import SearchContext
+    from tg_bot.services import gemini_tools
+    from tg_bot.services.web_search import WebSearchService
+
+    WEB_SEARCH: WebSearchService
 
 
 def _load_gemini_runtime() -> None:
-    global httpx, genai, types, SearchContext, build_gemini_config, run_gemini_turn, WEB_SEARCH
+    global httpx, genai, types, gemini_tools, WEB_SEARCH
     if "genai" in globals():
         return
     import httpx as _httpx
     from google import genai as _genai
     from google.genai import types as _types
 
-    from tg_bot.services.gemini_tools import (
-        SearchContext as _SearchContext,
-    )
-    from tg_bot.services.gemini_tools import (
-        build_gemini_config as _build_gemini_config,
-    )
-    from tg_bot.services.gemini_tools import (
-        run_gemini_turn as _run_gemini_turn,
-    )
+    from tg_bot.services import gemini_tools as _gemini_tools
     from tg_bot.services.web_search import WebSearchService
 
     search = WebSearchService(SERPER_API_KEY)
     httpx = _httpx
     types = _types
-    SearchContext = _SearchContext
-    build_gemini_config = _build_gemini_config
-    run_gemini_turn = _run_gemini_turn
+    gemini_tools = _gemini_tools
     WEB_SEARCH = search
     genai = _genai  # Assignment last: marks the runtime fully initialized.
 
@@ -205,6 +198,7 @@ class GeminiFile:
     filename: str | None = None
     telegram_id: str | None = None
     media_group_id: str | None = None
+    message_id: int | None = None
 
     def __post_init__(self):
         if not self.file_path.exists():
@@ -232,6 +226,18 @@ class GeminiFile:
                         f"Could not reliably determine MIME type for {self.file_path}. Using 'application/octet-stream'."
                     )
                     self.mime_type = "application/octet-stream"  # Fallback to generic binary
+
+
+def order_album_files(files: list[GeminiFile]) -> None:
+    """Insert recovered album members in Telegram order without moving unrelated queued files."""
+    positions: dict[str, list[int]] = {}
+    for index, file in enumerate(files):
+        if file.media_group_id and file.message_id is not None:
+            positions.setdefault(file.media_group_id, []).append(index)
+    for indices in positions.values():
+        ordered = sorted((files[i] for i in indices), key=lambda file: file.message_id or 0)
+        for index, file in zip(indices, ordered, strict=True):
+            files[index] = file
 
 
 def with_reply_file_positions(prompt: str, files: Sequence[GeminiFile], reply_file_ids: frozenset[str]) -> str:
@@ -307,7 +313,7 @@ class GeminiModel(AIModelInterface):
             if prompt.strip():
                 contents.append(types.Part.from_text(text=prompt))
 
-            config = build_gemini_config(self.model, system_prompt)
+            config = gemini_tools.build_gemini_config(self.model, system_prompt)
 
             if files:
                 uploaded_files = []
@@ -338,7 +344,7 @@ class GeminiModel(AIModelInterface):
                 )
 
             chat = self.client.aio.chats.create(model=self.model, config=config)
-            return await run_gemini_turn(chat, contents, WEB_SEARCH, self.model, system_prompt)
+            return await gemini_tools.run_gemini_turn(chat, contents, WEB_SEARCH, self.model, system_prompt)
 
         except AIModelError:
             raise
@@ -358,7 +364,7 @@ class GeminiModel(AIModelInterface):
 
     def _is_valid_response(self, response) -> bool:
         """Проверяет валидность ответа."""
-        return (
+        return bool(
             response and response.candidates and response.candidates[0].content and response.candidates[0].content.parts
         )
 
@@ -393,7 +399,7 @@ class GeminiChatModel(AIChatInterface):
         self.model = model
         self.chat: AsyncChat | None = None
         self.system_prompt = ""
-        self.search_context = SearchContext()
+        self.search_context = gemini_tools.SearchContext()
         self._message_lock = asyncio.Lock()
         self.files_to_upload: list[GeminiFile] = []
 
@@ -410,8 +416,8 @@ class GeminiChatModel(AIChatInterface):
         """Создает новый чат."""
         try:
             self.system_prompt = system_prompt
-            self.search_context = SearchContext()
-            config = build_gemini_config(self.model, system_prompt)
+            self.search_context = gemini_tools.SearchContext()
+            config = gemini_tools.build_gemini_config(self.model, system_prompt)
 
             self.chat = self.client.aio.chats.create(model=self.model, config=config)
 
@@ -429,6 +435,7 @@ class GeminiChatModel(AIChatInterface):
     ) -> str:
         async with self._message_lock:
             self.add_files((attachment, *attachments) if attachment is not None else attachments)
+            order_album_files(self.files_to_upload)
             return await self._send_message(with_reply_file_positions(prompt, self.files_to_upload, reply_file_ids))
 
     async def _send_message(self, prompt: str) -> str:
@@ -474,7 +481,7 @@ class GeminiChatModel(AIChatInterface):
                     await asyncio.gather(*[wait_for_file_active(self.client, file) for file in uploaded_files])
                 )
 
-            return await run_gemini_turn(
+            return await gemini_tools.run_gemini_turn(
                 self.chat, message_parts, WEB_SEARCH, self.model, self.system_prompt, self.search_context
             )
 

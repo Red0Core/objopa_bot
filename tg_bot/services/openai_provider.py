@@ -29,6 +29,7 @@ from tg_bot.services.gpt import (
     QuotaExceededError,
     RateLimitError,
     UnexpectedResponseError,
+    order_album_files,
     with_reply_file_positions,
 )
 from tg_bot.services.openai_media import (
@@ -557,9 +558,15 @@ class OpenAIResponsesChat(OpenAIResponsesModel, AIChatInterface):
                 if self._closed:
                     raise AIModelError("Сессия завершена. Откройте новую через /chat.")
                 only_replies = not reply_file_ids or all(file.telegram_id in reply_file_ids for file in incoming)
-                quoted = incoming if only_replies and _in_history(incoming, self._attachment_ids) else ()
+                queued_reply = any(file.telegram_id in reply_file_ids for file in self.files_to_upload)
+                quoted = (
+                    incoming
+                    if only_replies and not queued_reply and _in_history(incoming, self._attachment_ids)
+                    else ()
+                )
                 if not quoted:
                     self.add_files(incoming)
+                order_album_files(self.files_to_upload)
                 user_prompt = prompt
                 if speaker:
                     user_prompt += f"\n\n[Участник текущего сообщения: {speaker}]"
