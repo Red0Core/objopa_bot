@@ -93,23 +93,29 @@ class _LimitedDownload(io.BufferedWriter):
         return super().write(data)
 
 
-async def _download_attachment(message: Message, source: Message) -> GeminiFile | None:
-    media: Document | PhotoSize | Audio | Voice | Video | VideoNote
+def _attachment_info(
+    source: Message,
+) -> tuple[Document | PhotoSize | Audio | Voice | Video | VideoNote, str, str] | None:
     if source.document:
-        media, kind, extension = source.document, "document", ""
-    elif source.photo:
-        media, kind, extension = source.photo[-1], "photo", ".jpg"
-    elif source.audio:
-        media, kind, extension = source.audio, "audio", ".mp3"
-    elif source.voice and AI_PROVIDER == "openai":
-        media, kind, extension = source.voice, "audio", ".ogg"
-    elif source.video:
-        media, kind, extension = source.video, "video", ".mp4"
-    elif source.video_note and AI_PROVIDER == "openai":
-        media, kind, extension = source.video_note, "video", ".mp4"
-    else:
-        return None
+        return source.document, "document", ""
+    if source.photo:
+        return source.photo[-1], "photo", ".jpg"
+    if source.audio:
+        return source.audio, "audio", ".mp3"
+    if source.voice and AI_PROVIDER == "openai":
+        return source.voice, "audio", ".ogg"
+    if source.video:
+        return source.video, "video", ".mp4"
+    if source.video_note and AI_PROVIDER == "openai":
+        return source.video_note, "video", ".mp4"
+    return None
 
+
+async def _download_attachment(message: Message, source: Message) -> GeminiFile | None:
+    info = _attachment_info(source)
+    if info is None:
+        return None
+    media, kind, extension = info
     mime = getattr(media, "mime_type", None)
     if kind == "photo":
         mime = "image/jpeg"
@@ -373,7 +379,9 @@ async def handle_gpt_chat(message: Message, media_album: tuple[Message, ...] = (
         if reply_sources and session.files_to_upload:
             queued_ids = {file.telegram_id for file in session.files_to_upload if file.telegram_id}
             sources = tuple(
-                item for item in sources if not item.photo or item.photo[-1].file_unique_id not in queued_ids
+                item
+                for item in sources
+                if (info := _attachment_info(item)) is None or info[0].file_unique_id not in queued_ids
             )
         attachments = await _download_attachments(message, sources)
         if not text:

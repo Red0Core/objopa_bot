@@ -7,6 +7,7 @@ import re
 import tempfile
 from collections.abc import Sequence
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 from time import monotonic
 from typing import Literal, cast
@@ -278,11 +279,16 @@ class OpenAIResponsesModel(AIModelInterface):
                     content.extend(await self._attachment(client, attachment, media_cache))
                     if _payload_size(content) > MAX_HISTORY_BYTES:
                         raise AIModelError("Подготовленные вложения превышают общий лимит запроса.")
+                if quoted_attachments:
+                    content.append(
+                        _input_text(f"[Ответ на вложения из истории: {_attachment_refs(quoted_attachments)}]")
+                    )
                 request = _request_with_history(history or [], content)
                 if quoted_attachments:
                     retained_turns = (len(request) - 1) // 2
                     retained_ids = history_attachment_ids[len(history_attachment_ids) - retained_turns :]
                     if not _in_history(quoted_attachments, retained_ids):
+                        content.pop()
                         _append_attachments(files, quoted_attachments)
                         for item in quoted_attachments:
                             content.extend(await self._attachment(client, item, media_cache))
@@ -290,6 +296,9 @@ class OpenAIResponsesModel(AIModelInterface):
                                 raise AIModelError("Подготовленные вложения превышают общий лимит запроса.")
                         request = _request_with_history(request[:-1], content)
                 uploaded_ids = {file.telegram_id for file in files if file.telegram_id is not None}
+                history_content = content
+                if history is not None and uploaded_ids:
+                    history_content = [*content, _input_text(f"[Вложения по порядку: {_attachment_refs(files)}]")]
                 question = extract_current_question(
                     transcription_prompt if transcription_prompt is not None else prompt
                 ).strip()
@@ -303,8 +312,8 @@ class OpenAIResponsesModel(AIModelInterface):
                     )
                 ):
                     transcript = "\n\n".join(part["text"] for part in content[1:] if part["type"] == "input_text")
-                    return content, uploaded_ids, transcript
-                return content, uploaded_ids, await self._respond(client, request, system_prompt)
+                    return history_content, uploaded_ids, transcript
+                return history_content, uploaded_ids, await self._respond(client, request, system_prompt)
         finally:
             for attachment in files:
                 attachment.file_path.unlink(missing_ok=True)
@@ -347,8 +356,6 @@ class OpenAIResponsesModel(AIModelInterface):
         video = mime.startswith("video/") or (not mime.startswith("audio/") and suffix in VIDEO_EXTENSIONS)
         if not video and suffix not in AUDIO_EXTENSIONS and not mime.startswith("audio/"):
             raise AIModelError("Формат вложения не поддерживается OpenAI.")
-        from hashlib import sha256
-
         key = (sha256(path.read_bytes()).hexdigest(), video, suffix)
         if key in cache:
             return cache[key]
@@ -478,6 +485,11 @@ def _append_attachments(files: list[GeminiFile], attachments: Sequence[GeminiFil
     if len(batch) > limit or sum(file.file_path.stat().st_size for file in batch) > MAX_TELEGRAM_FILE_BYTES:
         raise AIModelError(f"На один запрос можно добавить до {limit} файлов общим размером не более 20 МБ.")
     files.extend(attachments)
+
+
+def _attachment_refs(files: Sequence[GeminiFile]) -> str:
+    """Label files in order without exposing Telegram identifiers to the model."""
+    return ", ".join(sha256(file.telegram_id.encode()).hexdigest()[:12] if file.telegram_id else "—" for file in files)
 
 
 def _in_history(files: Sequence[GeminiFile], history: Sequence[set[str]]) -> bool:
