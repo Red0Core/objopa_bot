@@ -50,6 +50,7 @@ class MediaGroupCollector(BaseMiddleware):
         self.ttl = ttl
         self.max_cached = max_cached
         self._albums: dict[AlbumKey, _Album] = {}
+        self._starting: dict[AlbumKey, asyncio.Event] = {}
         self._routing: dict[asyncio.Event, Message] = {}
 
     async def index_album(
@@ -91,11 +92,24 @@ class MediaGroupCollector(BaseMiddleware):
                 break
             del self._albums[key]
 
-    async def members(self, message: Message) -> tuple[Message, ...]:
+    async def members(self, message: Message, *, wait_for_start: bool = False) -> tuple[Message, ...]:
         if not message.media_group_id:
             return (message,)
         self._prune(monotonic())
-        album = self._albums.get((*self._chat_key(message), message.media_group_id))
+        key = (*self._chat_key(message), message.media_group_id)
+        album = self._albums.get(key)
+        if album is None and wait_for_start:
+            # The /ask update can reach this router before the first forwarded photo.
+            started = self._starting.setdefault(key, asyncio.Event())
+            try:
+                async with asyncio.timeout(self.max_wait):
+                    await started.wait()
+            except TimeoutError:
+                pass
+            finally:
+                if self._starting.get(key) is started:
+                    del self._starting[key]
+            album = self._albums.get(key)
         if album is None:
             return (message,)
         await album.ready.wait()
@@ -170,6 +184,8 @@ class MediaGroupCollector(BaseMiddleware):
 
         album = _Album(_sender(event), now, now, {event.message_id: event})
         self._albums[key] = album
+        if started := self._starting.pop(key, None):
+            started.set()
         try:
             while len(album.messages) < 10:
                 # One item cannot be a complete album. Give the second update the full time budget.
