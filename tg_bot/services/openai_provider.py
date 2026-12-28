@@ -20,6 +20,7 @@ from openai.types.shared.reasoning_effort import ReasoningEffort
 
 from core import config
 from core.logger import logger
+from tg_bot.services.ai_gifs import read_gif_response
 from tg_bot.services.gpt import (
     AIChatInterface,
     AIModelError,
@@ -454,10 +455,18 @@ class OpenAIResponsesModel(AIModelInterface):
             raise _api_error(error, "responses") from None
         usage = response.usage
         searches = [item for item in response.output if item.type == "web_search_call"]
-        failed_searches = sum(item.status != "completed" for item in searches)
+        completed = sum(item.status == "completed" for item in searches)
+        failed = sum(item.status == "failed" for item in searches)
+        if searches:
+            # Log the sequence without recording queries, URLs or page contents.
+            steps = [f"{getattr(getattr(item, 'action', None), 'type', 'unknown')}={item.status}" for item in searches]
+            logger.info(
+                "OpenAI web search: max_tool_calls={}, steps={}", config.OPENAI_MAX_TOOL_CALLS, ", ".join(steps)
+            )
         logger.info(
             "AI usage: provider=openai, model={}, elapsed_s={:.2f}, input={}, cached={}, output={}, reasoning={}, "
-            "web_search_calls={}, web_search_errors={}, api_calls=1, standard_tokens_and_search_estimate_usd={}",
+            "web_search_calls={}, web_search_completed={}, web_search_errors={}, web_search_unfinished={}, "
+            "api_calls=1, standard_tokens_and_search_estimate_usd={}",
             self.model,
             monotonic() - started,
             usage.input_tokens if usage else None,
@@ -465,7 +474,9 @@ class OpenAIResponsesModel(AIModelInterface):
             usage.output_tokens if usage else None,
             usage.output_tokens_details.reasoning_tokens if usage else None,
             len(searches),
-            failed_searches,
+            completed,
+            failed,
+            len(searches) - completed - failed,
             _estimate_tokens_and_search(response, len(searches)),
         )
         if response.status == "failed":
@@ -477,9 +488,11 @@ class OpenAIResponsesModel(AIModelInterface):
             if getattr(response.incomplete_details, "reason", None) == "max_output_tokens":
                 return (answer + "\n\nОтвет прерван из-за лимита выходных токенов.").strip()
             raise AIModelError("OpenAI не завершил ответ.")
-        if failed_searches:
-            notice = "Часть веб-поиска завершилась ошибкой." if answer else "Веб-поиск завершился без ответа."
-            return (answer + "\n\n" + notice).strip()
+        if searches and completed < len(searches):
+            if not read_gif_response(answer)[0]:
+                return "Веб-поиск завершился без ответа. Попробуй ещё раз."
+            if not completed:
+                return answer + "\n\nНе удалось проверить информацию в интернете."
         if not answer:
             raise UnexpectedResponseError("OpenAI вернул пустой ответ.")
         return answer

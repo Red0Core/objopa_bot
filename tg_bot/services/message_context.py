@@ -107,9 +107,10 @@ async def incoming_album(source: Message, local: tuple[Message, ...]) -> tuple[M
     members = {part.message_id: part for part in local}
     for mid, payload in saved.items():
         try:
-            members[mid] = Message(
-                message_id=mid, chat=source.chat, date=source.date, media_group_id=group, **json.loads(payload)
-            )
+            fields = json.loads(payload)
+            if not fields.get("caption") and mid in members:
+                fields["caption"] = members[mid].caption
+            members[mid] = Message(message_id=mid, chat=source.chat, date=source.date, media_group_id=group, **fields)
         except ValueError, TypeError:
             logger.warning("Skipping unreadable Telegram album item")
     return tuple(members[mid] for mid in sorted(members))
